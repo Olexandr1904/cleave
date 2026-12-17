@@ -381,3 +381,37 @@ test('the hidden section is collapsed, counts n and has n Unhide buttons', () =>
   assert.match(B.hiddenHtml('acme', hidden, true, new Map()), /<details[^>]*\bopen\b/);
   assert.equal(B.hiddenHtml('acme', [], false, new Map()), '');
 });
+
+test('Back to Unsorted and Move ask first, by the pressed button\'s ticket', () => {
+  assert.equal(B.unsortConfirm('ACME-12'), 'Send ACME-12 back to Unsorted? Its repo label is removed and its earlier status restored.');
+  assert.equal(B.moveConfirm('ACME-12', 'parent'), 'Move ACME-12 to parent? This run ends and a new run starts there.');
+  const c = card({ ticket_id: 'ACME-12', offers: ['unsort', 'move'], targets: ['parent'] });
+  assert.equal(B.buttonsOf(c).find(b => b.action === 'unsort').confirm, B.unsortConfirm('ACME-12'));
+  for (const html of [B.cardHtml(c, { now: NOW }), B.panelHtml(c, { now: NOW })]) {
+    assert.match(html, /<button[^>]*data-run-act="unsort"[^>]*data-ticket="ACME-12"/);
+    assert.match(html, /<button[^>]*data-run-act="move"[^>]*data-ticket="ACME-12"/);
+  }
+});
+
+test('a todo result goes stale once its project is read again', () => {
+  const lists = [{ project: 'acme', read_at: READ, cards: [] }, { project: 'beta', read_at: '2026-12-05T12:00:00Z', cards: [] }];
+  const reads = new Map([
+    ['todo:acme:ACME-1', { project: 'acme', read_at: READ }],
+    ['todo:beta:BETA-1', { project: 'beta', read_at: READ }],
+    ['todo:gone:GONE-1', { project: 'gone', read_at: READ }],
+  ]);
+  assert.deepEqual(B.staleTodo(reads, lists), ['todo:beta:BETA-1', 'todo:gone:GONE-1']);
+});
+
+test('an unhidden ticket stays in Hidden with its answer, without Unhide, until the list is read again', () => {
+  const hidden = [{ key: 'ACME-2', url: '', summary: 'Two', status: 'Open' }];
+  const kept = new Map([['todo:acme:ACME-3', { project: 'acme', read_at: READ, card: { key: 'ACME-3', url: '', summary: 'Three' } }]]);
+  const rows = B.hiddenWithAnswered('acme', READ, hidden, kept);
+  assert.deepEqual(rows.map(h => [h.key, Boolean(h.answered)]), [['ACME-2', false], ['ACME-3', true]]);
+  const html = B.hiddenHtml('acme', rows, true, new Map([['todo:acme:ACME-3', { state: 'done', text: 'Back in Unsorted after the next read.' }]]));
+  assert.ok(html.includes('Back in Unsorted after the next read.'));
+  assert.equal((html.match(/data-todo-unhide/g) || []).length, 1);
+  assert.match(html, /<summary>Hidden \(1\)<\/summary>/);
+  assert.deepEqual(B.hiddenWithAnswered('acme', '2026-12-05T12:00:00Z', hidden, kept).map(h => h.key), ['ACME-2']);
+  assert.deepEqual(B.hiddenWithAnswered('beta', READ, [], kept), []);
+});

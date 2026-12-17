@@ -13,8 +13,9 @@ import { renderSwitchPanel } from './switches.js';
 import { inNode, nodeKey, nodeTitle } from './tree.js';
 import { scopedIn, todoIn, todoPick } from './tree-view.js';
 import {
-  COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, hiddenHtml, nextDraft, panelHtml, replyVersion,
-  resultLineHtml, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine, todoWithAnswered,
+  COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, hiddenHtml, hiddenWithAnswered, moveConfirm,
+  nextDraft, panelHtml, replyVersion, resultLineHtml, staleTodo, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine,
+  todoWithAnswered, unsortConfirm,
 } from './runs-board.js';
 
 const VIEW_HTML = `<div class="reviews-view runs-view">
@@ -47,6 +48,8 @@ const todoRepos = new Map();  // by To do card id: the repo chosen on it, kept a
 const moveRepos = new Map();  // by run id: the move target chosen on its card, kept across redraws
 const hiddenOpen = new Set();  // the projects whose Hidden section is open
 const todoAnswered = new Map();  // by To do card id: a pressed card, kept with its answer (todoWithAnswered)
+const hiddenAnswered = new Map();  // by To do card id: an unhidden ticket, kept in Hidden with its answer
+const todoReads = new Map();  // by To do card id: {project, read_at} of the list its press was made on (staleTodo)
 let available = true;    // false when the daemon has no skill flow (a 404)
 let takeOn = false;      // the overview's `take`: the field under the board is drawn
 let readFailed = false;  // the last /api/runs read failed: a local repaint keeps its error, a good read clears it
@@ -133,7 +136,8 @@ function todoHtml(lists, now) {
     return `${several ? `<h4 class="runs-todo-project">${esc(nodeTitle(tree, { org: p.project, repo: null }))}</h4>` : ''}${
       line ? `<div class="reviews-col-empty runs-todo-read">${esc(line)}</div>` : ''}${
       cardsHtml || '<div class="reviews-col-empty">Nothing assigned to you</div>'}${
-      hiddenHtml(p.project, p.hidden, hiddenOpen.has(p.project), results)}`;
+      hiddenHtml(p.project, hiddenWithAnswered(p.project, p.read_at, p.hidden, hiddenAnswered), hiddenOpen.has(p.project),
+        results)}`;
   }).join('');
 }
 
@@ -330,13 +334,17 @@ function onAct(view, btn) {
     return;
   }
   const version = btn.dataset.version;
-  if (what === 'move') {
-    press(view, id, what, version, { repo: btn.dataset.repo });
-    return;
-  }
-  if (what === 'drop') {
-    // Every Drop asks first, from the pressed button alone: the list's copy of the card may be older than the panel's.
-    showConfirmDialog(dropConfirm(btn.dataset.ticket), '', 'Drop', () => press(view, id, what, version));
+  const { ticket, repo } = btn.dataset;
+  // Drop, Back to Unsorted and Move ask first, from the pressed button alone: the list's copy of the card may be older
+  // than the panel's.
+  const asks = {
+    drop: [dropConfirm(ticket), 'Drop', {}],
+    unsort: [unsortConfirm(ticket), 'Back to Unsorted', {}],
+    move: [moveConfirm(ticket, repo), 'Move', { repo }],
+  }[what];
+  if (asks) {
+    const [title, label, extra] = asks;
+    showConfirmDialog(title, '', label, () => press(view, id, what, version, extra));
     // The dialog takes the focus: Enter on the button behind it would open a second one.
     document.querySelector('.dialog-overlay #dlg-cancel')?.focus();
   } else {
@@ -394,6 +402,7 @@ async function takeTodo(view, btn) {
   const listed = todo.find(p => p.project === project);
   const card = listed?.cards.find(c => c.key === key);
   if (card) todoAnswered.set(id, { project, read_at: listed.read_at, card });
+  todoReads.set(id, { project, read_at: listed?.read_at ?? '' });
   let shown;
   try {
     shown = await takeAssigned(project, key, repo);
@@ -415,6 +424,11 @@ async function hideTodo(view, btn, hide) {
   const listed = todo.find(p => p.project === project);
   const card = listed?.cards.find(c => c.key === key);
   if (hide && card) todoAnswered.set(id, { project, read_at: listed.read_at, card });
+  // An unhidden ticket leaves Hidden and is listed again only at the next read: its row stays in Hidden with the
+  // answer until then, and the answer is dropped with that read (staleTodo), never shown on the relisted card.
+  const row = listed?.hidden?.find(h => h.key === key);
+  if (!hide && row) hiddenAnswered.set(id, { project, read_at: listed.read_at, card: row });
+  todoReads.set(id, { project, read_at: listed?.read_at ?? '' });
   let shown;
   try {
     shown = await (hide ? hideAssigned : unhideAssigned)(project, key);
@@ -560,6 +574,11 @@ export async function renderRuns() {
   available = data !== null;
   cards = data ? data.runs : [];
   todo = (data && data.todo) || [];
+  for (const id of staleTodo(todoReads, todo)) {   // read again since the press: the list says what is true now
+    results.delete(id);
+    todoReads.delete(id);
+    hiddenAnswered.delete(id);
+  }
   takeOn = Boolean(data && data.take);
   paintList(view);
   await paintPanel(view);

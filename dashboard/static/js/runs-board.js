@@ -82,14 +82,18 @@ export function moveText(card, now) {
   return since ? `${who} · ${since}` : who;
 }
 
-// Drop's confirmation: it is asked before every Drop, whatever the list says the card offers.
+// Drop's confirmation: it is asked before every Drop, whatever the list says the card offers. Back to Unsorted and
+// Move ask too: both end the run and write to the ticket.
 export const dropConfirm = ticket => `Drop ${ticket}? Nothing more is pushed.`;
+export const unsortConfirm = ticket => `Send ${ticket} back to Unsorted? Its repo label is removed and its earlier status restored.`;
+export const moveConfirm = (ticket, repo) => `Move ${ticket} to ${repo}? This run ends and a new run starts there.`;
+const CONFIRMS = { drop: dropConfirm, unsort: unsortConfirm };
 
 // The card's buttons, from what the server offers. A reply is the panel's box, not a button.
 export function buttonsOf(card) {
   const offers = card.offers || [];
-  return BUTTONS.filter(([action]) => offers.includes(action)).map(([action, label]) => (action === 'drop'
-    ? { action, label, confirm: dropConfirm(card.ticket_id) } : { action, label }));
+  return BUTTONS.filter(([action]) => offers.includes(action)).map(([action, label]) => (CONFIRMS[action]
+    ? { action, label, confirm: CONFIRMS[action](card.ticket_id) } : { action, label }));
 }
 
 // The run's PR: the Reviews view at its repo when reviewer mode serves it, else the PR on the forge, else its number
@@ -121,14 +125,14 @@ function moveHtml(card, where, repo) {
     <option value=""${to ? '' : ' selected'} disabled>repo…</option>${targets.map(t => `<option value="${esc(t)}"${
     t === to ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>` : '';
   return `${choice}<button class="reviews-btn" data-run-act="move" data-run-id="${esc(card.id)}"
-    data-version="${esc(card.version)}" data-repo="${esc(to)}"${to ? '' : ' disabled'}
+    data-version="${esc(card.version)}" data-repo="${esc(to)}" data-ticket="${esc(card.ticket_id)}"${to ? '' : ' disabled'}
     data-fk="${where}:move:${esc(card.id)}">${several ? 'Move' : `Move to ${esc(to)}`}</button>`;
 }
 
 function buttonsHtml(card, where, repo) {
   return buttonsOf(card).map(b => `<button class="reviews-btn${b.action === 'approve' ? ' primary' : ''}"
     data-run-act="${b.action}" data-run-id="${esc(card.id)}" data-version="${esc(card.version)}"${
-      b.action === 'drop' ? ` data-ticket="${esc(card.ticket_id)}"` : ''}
+      b.confirm ? ` data-ticket="${esc(card.ticket_id)}"` : ''}
     data-fk="${where}:${b.action}:${esc(card.id)}">${esc(b.label)}</button>`).join('') + moveHtml(card, where, repo);
 }
 
@@ -326,9 +330,26 @@ export function todoWithAnswered(projects, kept) {
   });
 }
 
+// The results of To do cards (`reads`: by card id, {project, read_at of the list it was pressed on}) that a newer read
+// of their project, or its absence, has made stale: the list says what is true now.
+export function staleTodo(reads, lists) {
+  const readAt = new Map(lists.map(p => [p.project, p.read_at]));
+  return [...reads].filter(([, r]) => readAt.get(r.project) !== r.read_at).map(([id]) => id);
+}
+
+// The project's hidden tickets with those unhidden since its list was read (`kept`: by card id, {project, read_at,
+// card}), after them and marked answered, so the Unhide's answer stays readable until the list is read again.
+export function hiddenWithAnswered(project, readAt, hidden, kept) {
+  const listed = new Set(hidden.map(h => h.key));
+  const extra = [...kept.values()]
+    .filter(k => k.project === project && k.read_at === readAt && !listed.has(k.card.key))
+    .map(k => ({ ...k.card, answered: true }));
+  return [...hidden, ...extra];
+}
+
 // The Hidden section under an organization's Unsorted list: collapsed (`open` keeps it open across redraws), each
-// hidden ticket with Unhide and the last press's answer (`results`: by card id, a Map of {state, text}). '' for none.
-// Hidden tickets are not counted anywhere.
+// hidden ticket with Unhide and the last press's answer (`results`: by card id, a Map of {state, text}); an unhidden one
+// (answered) with its answer alone. '' for none. Hidden tickets are not counted anywhere but in the section's title.
 export function hiddenHtml(project, hidden, open, results) {
   if (!hidden || !hidden.length) return '';
   const rows = hidden.map(h => {
@@ -336,10 +357,10 @@ export function hiddenHtml(project, hidden, open, results) {
     return `<div class="runs-hidden-row">
     <div class="reviews-card-head">${linkHtml('reviews-ticket', webUrl(h.url), h.key, `hid:${project}:${h.key}:key`)}<span
       class="reviews-card-title">${esc(h.summary || h.key)}</span></div>${
-      res ? resultLineHtml(cardResult(res)) : ''}
+      res ? resultLineHtml(cardResult(res)) : ''}${h.answered ? '' : `
     <div class="runs-actions"><button class="reviews-btn" data-todo-unhide data-project="${esc(project)}"
-      data-key="${esc(h.key)}" data-fk="hid:${esc(project)}:${esc(h.key)}:unhide">Unhide</button></div></div>`;
+      data-key="${esc(h.key)}" data-fk="hid:${esc(project)}:${esc(h.key)}:unhide">Unhide</button></div>`}</div>`;
   }).join('');
   return `<details class="runs-hidden" data-hidden-project="${esc(project)}"${open ? ' open' : ''}><summary>Hidden (${
-    hidden.length})</summary>${rows}</details>`;
+    hidden.filter(h => !h.answered).length})</summary>${rows}</details>`;
 }
