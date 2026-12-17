@@ -116,7 +116,7 @@ Expected: PASS.
 - Test: `tests/unit/test_skillflow_prompts.py`
 
 - [ ] **Step 1: Write the failing tests**:
-  - `test_the_fix_request_allows_fixing_what_the_base_already_fails`: `fix_prompt([GateResult("lint", "./gradlew detekt", 1, True, "Foo.kt:1:1: x [Rule]")], Path("/n/d.md"))` contains exactly: `A failure in code your change does not touch (the base branch already has it) is fixed too: the operator allows that edit. Make it a commit of its own, apart from the ticket's change, and name it in the PR description.`
+  - `test_the_fix_request_allows_fixing_what_the_base_already_fails`: `fix_prompt([GateResult("lint", "./gradlew detekt", 1, True, "Foo.kt:1:1: x [Rule]")], Path("/n/d.md"))` contains exactly: `A failure the base branch already has, in code your change does not touch, is fixed too: the operator allows that edit. Make it a separate commit on this branch, apart from the ticket's change (never amend one into the other), and name it in the PR description.` (wording as changed by the final review's fix wave; first written as "A failure in code your change does not touch (the base branch already has it)…")
   - `test_the_fake_tests_fix_request_has_no_base_permission`: a `fix_prompt` with only the fake-tests failure does not contain `"the operator allows that edit"`.
 
 - [ ] **Step 2: Run them to verify they fail**
