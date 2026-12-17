@@ -477,3 +477,31 @@ def test_hide_and_unhide_routes(events, board, actions, caplog):
 
 def test_hide_routes_are_absent_without_a_store(client):
     assert client.post("/api/runs/hide", json={"project": "acme", "key": "ACME-1"}).status_code in (404, 405)
+
+
+@pytest.mark.parametrize("code, values, state", [
+    ("moved", {"repo": "web", "problems": ""}, "done"),
+    ("move_fell_back", {"repo": "web", "reason": "paused", "problems": ""}, "refused"),
+    ("move_not_done", {"repo": "web", "reason": "the old label stayed; move the ticket by hand", "problems": ""},
+     "refused"),
+])
+def test_a_move_that_did_not_move_is_answered_refused_and_still_announced(events, board, store, code, values,
+                                                                          state):
+    """The run is dropped all the same (outcome.done): its Telegram line goes out, but the card says the ticket did
+    not move."""
+    class Actions:
+        def __init__(self):
+            self.announced = []
+
+        async def act(self, run_id, what, *, text="", version=None, target=""):
+            return Outcome(True, code, values, store.run(run_id))
+
+        async def announce(self, what, outcome):
+            self.announced.append((what, outcome.code))
+
+    actions = Actions()
+    client = TestClient(create_app(EventBus(), events, runs=board, run_actions=actions))
+    run = waiting_run(store)
+    r = press(client, run, "move", repo="web")
+    assert r.json()["state"] == state and r.json()["text"].startswith(("Moved", "Not moved"))
+    assert actions.announced == [("move", code)]

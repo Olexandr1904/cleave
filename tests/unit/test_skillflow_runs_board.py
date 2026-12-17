@@ -187,6 +187,16 @@ def test_a_run_whose_card_cannot_be_built_is_skipped_with_a_warning(board, store
     assert warnings == [f"Skill run {damaged.id} not read: AttributeError"] * 2
 
 
+@pytest.mark.parametrize("reason", ["back to unsorted by the operator", "moved to parent by the operator"])
+def test_no_take_again_for_a_ticket_sent_back_to_unsorted_or_moved(board, store, reason):
+    """Its ticket is in Unsorted, or another repo's run has it: a take into this repo would undo the operator's
+    choice."""
+    run = run_in(store, "dropped", reason=reason)
+    assert board.card(run.id)["offers"] == []
+    assert board.card(run_in(store, "dropped", ticket="ACME-2", reason="dropped by the operator").id)["offers"] == [
+        "take"]
+
+
 def test_take_again_only_for_a_key_the_take_accepts(board, store):
     jira = run_in(store, "dropped", ticket="ACME-1")
     assert board.card(jira.id)["offers"] == ["take"]

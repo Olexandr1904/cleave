@@ -40,6 +40,9 @@ _TAKES = {"approve": PARKED_STATES, "text": REPLY_STATES, "drop": DROPPABLE_STAT
 # Literal N_() arguments: the catalogue's test finds msgids only as literals.
 _LABELS = {"approve": N_("Approve"), "drop": N_("Drop"), "text": N_("Reply"), "close": N_("Close"),
            "unsort": N_("Back to Unsorted"), "move": N_("Move")}
+# The reasons of a run unsort or move dropped: its ticket left its repo by the operator's choice.
+UNSORTED_REASON = "back to unsorted by the operator"
+MOVED_REASON = "moved to {repo} by the operator"
 
 
 @dataclass(frozen=True)
@@ -251,9 +254,9 @@ def _move(run: SkillRun, what: str, text: str, target: str) -> tuple[str, dict, 
     """The run's new state, the changes that go with it, and the outcome's code and values, for `what` on the run
     in its state. Unsort's and move's code and values are take's, from the ticket's moves."""
     if what == "unsort":
-        return "dropped", {"reason": "back to unsorted by the operator"}, "", {}
+        return "dropped", {"reason": UNSORTED_REASON}, "", {}
     if what == "move":
-        return "dropped", {"reason": f"moved to {target} by the operator"}, "", {}
+        return "dropped", {"reason": MOVED_REASON.format(repo=target)}, "", {}
     if what in ("drop", "close"):
         name = "dropped" if what == "drop" else "closed"
         changes = {"reason": f"{name} by the operator"}

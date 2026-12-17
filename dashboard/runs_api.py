@@ -26,6 +26,8 @@ _PRESSES = {"approve": "approve", "drop": "drop", "reply": "text", "close": "clo
            "unsort": "unsort", "move": "move"}
 _REPLY_LIMIT = 4000   # Telegram's message limit: a reply typed there is never longer
 _MAX_KEYS = 20
+# Done (the run is dropped, its Telegram line goes out) but the ticket did not move: the card answers it as refused.
+_NOT_MOVED = ("move_fell_back", "move_not_done")
 # A run's id (SkillStore.add_run: 12 lowercase hex characters); anything else is no run's, and never reaches a log.
 _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
@@ -72,11 +74,12 @@ def build_run_routes(board: Any, actions: Any,
             card = None
         known = card or (outcome.run and {"scope": outcome.run.scope, "ticket_id": outcome.run.ticket_id})
         where = f"{known['scope']} {known['ticket_id']}" if known else "not known"
-        result = "done" if outcome.done else f"refused {answer[:300]!r}"
+        done = outcome.done and outcome.code not in _NOT_MOVED
+        result = "done" if done else f"refused {answer[:300]!r}"
         # Never the reply's text: only the press, the run and Cleave's own answer to a refusal.
         logger.info("Dashboard %s on run %s (%s): %s", pressed, run_id, where, result)
         return JSONResponse(
-            {"state": "done" if outcome.done else "refused", "text": answer, "card": card},
+            {"state": "done" if done else "refused", "text": answer, "card": card},
             # The line in Telegram goes out after the answer: a slow Telegram never holds the card.
             background=BackgroundTask(actions.announce, what, outcome) if outcome.done else None,
         )
