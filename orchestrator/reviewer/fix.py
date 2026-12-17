@@ -116,3 +116,8 @@ def fix_summary(fix: dict) -> tuple[int, int, int]:
     """The fix's files, added lines and deleted lines."""
     files = fix.get("files", [])
     return len(files), sum(f["added"] for f in files), sum(f["deleted"] for f in files)
+
+
+def needs_anyway(fix: dict) -> bool:
+    """Whether the fix is pushed only on "push anyway": it touches protected files, or it failed lint."""
+    return bool(fix.get("protected")) or fix.get("lint", {}).get("result") == "failed"

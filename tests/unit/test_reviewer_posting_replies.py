@@ -858,6 +858,14 @@ async def test_a_protected_fixed_reply_is_refused_naming_push_anyway(tmp_path):
     assert out.state == "refused" and rig.poster.calls == []
 
 
+async def test_a_fixed_reply_of_a_fix_that_failed_lint_is_refused_naming_push_anyway(tmp_path):
+    rig = address(tmp_path, fix={**FIX, "lint": {"result": "failed", "reason": "the lint found problems",
+                                                 "lines": []}})
+    out = await rig.post(ReplyCommand("post_replies", (1,)))
+    assert out.text == '#1 reports a fix that is not pushed: reply "push anyway" first. Nothing was done.'
+    assert out.state == "refused" and rig.poster.calls == []
+
+
 async def test_unfixed_reply_posts_before_the_push(tmp_path):
     after = snapshot([THREAD_1, thread("T2", AUTHOR, comment(201, AUTHOR), comment(202, ME, "Intended."))], BODIES)
     rig = address(tmp_path, fix=FIX, snapshots=(PREPARED_A, after),

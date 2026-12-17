@@ -2155,6 +2155,21 @@ async def test_lint_failure_without_a_finding_keeps_the_last_lines(tmp_path, mon
     assert run.fix["lint"] == {"result": "failed", "reason": "the lint found problems",
                                "lines": [f"line {n}" for n in range(6, 21)]}
 
+async def test_a_resent_message_shows_the_lint_line_and_buttons_of_the_stored_run(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "$PWD/app/A.kt:3:1: too long [MaxLineLength]"; exit 1')
+    rig.chat.fail = 1
+    job, run = await run_address(rig)
+    assert rig.chat.texts == [] and not run.message_sent
+    rig.t = T0 + timedelta(minutes=1)
+    await rig.runner.resend_unsent()
+    [text] = rig.chat.texts
+    assert text.splitlines()[2:5] == [
+        'Lint failed on the fix: the lint found problems. Cleave pushes it only on "push anyway".',
+        "app/A.kt:3:1: too long [MaxLineLength]", ""]
+    assert text == address_message(SCOPE, 1712, "Fix cart sync", URL, HEAD, ADDRESS_PLAN,
+                                   {1: "FIXED · a.kt:3 · null check"}, run.fix)
+    assert [b.label for b in rig.chat.buttons[-1]] == ["Push anyway + reply all…", "Diff"]
+
 async def test_lint_never_runs_on_protected_files(tmp_path, monkeypatch):
     marker = tmp_path / "ran"
     fix = {"files": [{"path": "a.kt", "added": 3, "deleted": 1}, {"path": "App/Build.Gradle.kts", "added": 1,

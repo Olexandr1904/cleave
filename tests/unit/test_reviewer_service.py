@@ -1354,7 +1354,8 @@ async def test_overview_carries_the_newest_address_job_whatever_job_is_newer(tmp
     [repo] = rig.service.overview()
     assert repo["jobs"][1].kind == "review"
     assert repo["fixes"][1] == {"id": fix.id, "kind": "address", "state": "done", "head": A[:9], "started_at": now,
-                                "fix": True, "pushed": False, "posting": False, "protected": False}
+                                "fix": True, "pushed": False, "posting": False, "protected": False,
+                                "needs_anyway": False, "lint": None}
     post(rig, "p1", fix, "posted", kind="push")
     post(rig, "p2", fix, "posting", kind="replies")
     assert {k: rig.service.overview()[0]["fixes"][1][k] for k in ("pushed", "posting")} == {
@@ -1370,6 +1371,24 @@ async def test_overview_says_whether_the_newest_fix_touches_protected_files(tmp_
     rig.store.set_job_state(fix.id, "done", "", now)
     rig.store.save_run(JobRun(fix.id, started_at=now, fix={"files": [], "protected": ["build.gradle"], "bytes": 9}))
     assert rig.service.overview()[0]["fixes"][1]["protected"] is True
+    assert rig.service.overview()[0]["fixes"][1]["needs_anyway"] is True
+
+
+@pytest.mark.parametrize("lint, needs_anyway", [
+    ({"result": "failed", "reason": "the lint found problems", "lines": ["a.kt:1:1: too long"]}, True),
+    ({"result": "not run", "reason": "the lint timed out", "lines": []}, False),
+    ({"result": "passed"}, False),
+], ids=["failed", "not-run", "passed"])
+async def test_overview_carries_the_newest_fixs_lint(tmp_path, lint, needs_anyway):
+    c = address_ctx(tmp_path, ADDR_CFG)
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    now = T0.isoformat()
+    fix = rig.store.add_job("acme/app", 1, "address", A, f"{A}:T1,T2", now)
+    rig.store.set_job_state(fix.id, "done", "", now)
+    rig.store.save_run(JobRun(fix.id, started_at=now, fix={"files": [], "protected": [], "bytes": 9, "lint": lint}))
+    info = rig.service.overview()[0]["fixes"][1]
+    assert (info["protected"], info["needs_anyway"], info["lint"]) == (False, needs_anyway, lint)
 
 
 async def test_address_now_refuses_while_a_post_of_its_fix_is_under_way(tmp_path):

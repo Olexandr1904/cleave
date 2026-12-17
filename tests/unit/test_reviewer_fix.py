@@ -5,7 +5,7 @@ import pytest
 from orchestrator.reviewer import fix as fix_module
 from orchestrator.reviewer.fix import (
     MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, exact_worktree, fix_summary, lint_changes, matching_paths,
-    require_clean,
+    needs_anyway, require_clean,
 )
 from orchestrator.reviewer.runner import BUILD_LOGIC
 
@@ -181,3 +181,14 @@ async def test_lint_changes_names_a_tracked_file_the_lint_rewrote(wt, tmp_path):
     (wt / "a.txt").write_text("rewritten by the lint\n")
     (wt / "report.txt").write_text("an untracked report\n")
     assert await lint_changes(wt) == "a.txt"
+
+@pytest.mark.parametrize("fix, held", [
+    ({}, False),
+    ({"files": [], "protected": [], "bytes": 9}, False),
+    ({"files": [], "protected": [".github/ci.yml"], "bytes": 9}, True),
+    ({"files": [], "protected": [], "bytes": 9, "lint": {"result": "failed", "reason": "r", "lines": []}}, True),
+    ({"files": [], "protected": [], "bytes": 9, "lint": {"result": "not run", "reason": "r", "lines": []}}, False),
+    ({"files": [], "protected": [], "bytes": 9, "lint": {"result": "passed"}}, False),
+])
+def test_a_fix_needs_push_anyway_for_protected_files_or_a_failed_lint(fix, held):
+    assert needs_anyway(fix) is held

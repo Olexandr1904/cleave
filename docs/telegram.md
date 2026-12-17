@@ -171,7 +171,7 @@ For messages that expect discrete choices, Cleave attaches inline keyboard butto
 | **Approve** / **Drop** | A [skill run](skill-flow.md#replies-and-buttons)'s message that waits for you (after Approve or a reply, **Drop** alone while the run can still be dropped) | `sk_ok:<run>` / `sk_drop:<run>` |
 | **Yes** / **No** | The reviewer's echo of a reply it understood through the model (see [replies the grammar does not know](#replies-the-grammar-does-not-know)), and of **Push anyway…** | `rv_ok:<id>` / `rv_no:<id>` |
 | **Push + reply all** · **Diff** | A threads message of your own PR whose fix Cleave may push: pushing and replying is one move (without replies, and on a findings message: **Push** · **Diff**; replying `push` still pushes alone) | `rv_pushpost:<job>` / `rv_push:<job>` / `rv_diff:<job>` — the same as replying `push and post`, `push`, `diff` |
-| **Push anyway + reply all…** / **Push anyway…** · **Diff** | A threads or findings message whose fix touches protected files | `rv_pushx:<job>` — echoes `Push the fix with protected files (<paths>) to #1712, then post every drafted reply?` (or `… to #1712?`) with **Yes** / **No**; Yes runs `push and post anyway` (or `push anyway`) |
+| **Push anyway + reply all…** / **Push anyway…** · **Diff** | A threads or findings message whose fix touches protected files or [failed lint](#linting-a-fix) | `rv_pushx:<job>` — echoes `Push the fix with protected files (<paths>) to #1712, then post every drafted reply?` (or `… to #1712?`; for a fix held by its lint alone, `Push the fix that failed lint to #1712, then post every drafted reply?` or `… to #1712?`) with **Yes** / **No**; Yes runs `push and post anyway` (or `push anyway`) |
 | **Reply all** | A threads message without a fix, or a re-check message, with drafted replies | `rv_post:<job>` — the same as replying `post all` |
 | **Comment** · **Approve** · **Request changes** (the suggested event first) | A review message whose job is `done` (on your own PR **Comment** only; **Comment** only with a confirmed finding or a question) | `rv_comment:<job>` / `rv_approve:<job>` / `rv_changes:<job>` — the same as replying `post <every confirmed finding's and question's number>` with that event (`approve`, `request changes`) |
 
@@ -251,7 +251,7 @@ A job's message replaces the previous message of its kind on the PR, the PR's ow
 
 ```
 [acme/app] Threads on your PR #412 "ACME-512: …"
-head 1a2b3c4d5 · 2 drafted replies · fix: 1 file, +1 −0 — not built or tested here
+head 1a2b3c4d5 · 2 drafted replies · fix: 1 file, +1 −0 — lint passed, not built or tested here
 
 1. fixed · …
 2. …
@@ -267,7 +267,7 @@ https://github.com/acme-org/acme-app/pull/412
 
 ```
 [acme/app] Threads on your PR #412 "ACME-512: …"
-head 1a2b3c4d5 · 2 drafted replies · fix: 1 file, +1 −0 — not built or tested here
+head 1a2b3c4d5 · 2 drafted replies · fix: 1 file, +1 −0 — lint passed, not built or tested here
 https://github.com/acme-org/acme-app/pull/412
 
 → your turn — merge
@@ -408,9 +408,9 @@ A reply runs at once only when every word in it is in the table below. Case does
 | `post all` (re-check or threads message) | `post replies`, `post replies all`, `post all replies`; `опублікуй всі`, `опубликуй все`, `пости ответы` | Posts every drafted reply not posted at this head yet, as `post replies` with their numbers |
 | `review again` | `re-review`, `rereview`, `ревью заново`, `заново ревью`, `ревью ще раз`, `рев'ю заново` | Queues a review of the PR's current head, as **Review now** does: `Queued a review of #1712 at 26c4929c5.` |
 | `skip` | `пропусти`, `пропусть` | Skips the PR's current head, as **Skip** does: `Skipped #1712 at 26c4929c5: no automatic review of this head.` |
-| `push` (threads or findings message of your own PR) | `commit and push`, `пуш`, `пушь`, `запушь`, `запуш`, `закоммить и запушь` | Commits the job's fix on the PR head the job ran on and pushes it to the PR branch, never forced and only while the branch is still at that head: `Pushed 9c2e41d07 to #1712: <commit url>`. Refused when the head moved, the branch is in a fork or is the base branch, the fix touches `reviewer.process.address_protected` files (`The fix touches protected files (…): Cleave pushes it only on "push anyway". Nothing was done.`), or it was pushed already |
-| `push anyway` (threads or findings message) | `пуш все одно`, `запушь все равно` (any push word with `anyway`, `все одно`, `все равно`, `однаково`) | The same push, of a fix that touches protected files too |
-| `push and post` (threads message) | `push + post`, `push and post all`, `запушь и опубликуй все`; add `anyway` for a fix with protected files | Pushes, then, once GitHub shows the pushed commit as the head, posts every drafted reply not posted at the new head. A push that is refused or not seen on GitHub posts nothing |
+| `push` (threads or findings message of your own PR) | `commit and push`, `пуш`, `пушь`, `запушь`, `запуш`, `закоммить и запушь` | Commits the job's fix on the PR head the job ran on and pushes it to the PR branch, never forced and only while the branch is still at that head: `Pushed 9c2e41d07 to #1712: <commit url>`. Refused when the head moved, the branch is in a fork or is the base branch, the fix touches `reviewer.process.address_protected` files (`The fix touches protected files (…): Cleave pushes it only on "push anyway". Nothing was done.`), the fix [failed lint](#linting-a-fix) (`The fix failed lint: Cleave pushes it only on "push anyway". Nothing was done.`), or it was pushed already |
+| `push anyway` (threads or findings message) | `пуш все одно`, `запушь все равно` (any push word with `anyway`, `все одно`, `все равно`, `однаково`) | The same push, of a fix that touches protected files or failed lint too |
+| `push and post` (threads message) | `push + post`, `push and post all`, `запушь и опубликуй все`; add `anyway` for a fix with protected files or a failed lint | Pushes, then, once GitHub shows the pushed commit as the head, posts every drafted reply not posted at the new head. A push that is refused or not seen on GitHub posts nothing |
 | `diff` (threads or findings message) | `patch`, `дифф`, `диф`, `патч` | Sends the fix's patch, in up to 3 parts (cut with a note; the dashboard has all of it) |
 | `again` / `again: <instruction>` (threads or findings message) | `redo`, `заново`, `переделай`, `наново` | A new run on the PR's current head, your instruction passed to the session as your own words; the old job is superseded. Works on a failed run's line too. On a findings message it fixes the findings of the PR's self-review at its current head |
 | `fix` (review message of a self-review of your own PR) | `fix findings`, `пофикси`, `почини`, `фикс`, `пофікси`, `полагодь` | Claude fixes the self-review's confirmed findings (see [fixing the findings of a self-review](#fixing-the-findings-of-a-self-review)): `Fixing the findings of #1712 at 8f01a2b3c: the result comes here; nothing is pushed until you reply "push".` Only the whole reply: `fix 2` goes to the model fallback, which never runs it |
@@ -428,7 +428,7 @@ A reply that cannot run is answered (on a job's live message, as a line of its l
 | `Nothing left to post: every confirmed finding is already posted at this head. Nothing was done.` | `post all confirmed` (with no other number) once every confirmed finding landed at this head |
 | `Nothing left to post: every confirmed finding and question is already posted at this head. Nothing was done.` | A review button (**Comment**, **Approve**, **Request changes**, or the dashboard's post) once every confirmed finding and question landed at this head |
 | `Nothing left to post: every drafted reply is already posted at this head. Nothing was done.` | `post all` (or the `push and post` that follows a push) when no drafted reply is left to post |
-| `#1 reports a fix that is not pushed: reply "push" first. Nothing was done.` (`"push anyway"` for a fix with protected files) | `post replies` names a reply that reports the fix before the fix is pushed |
+| `#1 reports a fix that is not pushed: reply "push" first. Nothing was done.` (`"push anyway"` for a fix with protected files or a failed lint) | `post replies` names a reply that reports the fix before the fix is pushed |
 | `Outdated: there is a review of a newer head. Nothing was done.` (or `there is a newer review`, or `this report no longer matches the PR (<reason>)`) | The job was superseded by a newer review or is stale (`PR gone`: it left the board, merged or closed, or without `--all` no longer yours; `turn gone`: your turn left a PR still on it): nothing runs from its messages, `review again` and `skip` included. Use the newer review's message, or **Review now** |
 | `This job ended failed: only "review again" and "skip" work here. Nothing was done.` | A command about the report on a job that is not done or posted (failed, deferred, …) |
 | `#7 is not a dropped number. Nothing was done.` | `draft` of a number that is not a dropped candidate |
@@ -537,7 +537,7 @@ A draft becomes finding 7 under Questions, keeping its number (the Dropped line 
 
 #### Fixing the findings of a self-review
 
-A review of your own PR (**Self-review** or **Review now** on it, see the [Reviews board](dashboard.md#board)) in a repo with `reviewer.process.address_doc` ends its reply hint with `· "fix"` when its report has a confirmed finding (🔴 🟠 🟡). Reply `fix` to that message, or use **Fix findings…** in the PR's panel: Claude (`reviewer.jobs.findings`, default `opus` at `xhigh`, 90 minutes) follows the address document for each confirmed finding of the self-review at the PR's head, the way it answers a reviewer's thread: it weighs the finding, fixes it in the PR's worktree when it holds and says why when it does not. ❓ questions and 🟣 pre-existing issues are not given to it. Nothing is built or tested on the host, and nothing is pushed until you reply `push`.
+A review of your own PR (**Self-review** or **Review now** on it, see the [Reviews board](dashboard.md#board)) in a repo with `reviewer.process.address_doc` ends its reply hint with `· "fix"` when its report has a confirmed finding (🔴 🟠 🟡). Reply `fix` to that message, or use **Fix findings…** in the PR's panel: Claude (`reviewer.jobs.findings`, default `opus` at `xhigh`, 90 minutes) follows the address document for each confirmed finding of the self-review at the PR's head, the way it answers a reviewer's thread: it weighs the finding, fixes it in the PR's worktree when it holds and says why when it does not. ❓ questions and 🟣 pre-existing issues are not given to it. Nothing is built or tested on the host (the repo's lint aside, see [linting a fix](#linting-a-fix)), and nothing is pushed until you reply `push`.
 
 `fix` is refused, and nothing is queued, when:
 
@@ -554,7 +554,7 @@ The result is the findings message, numbered as in the self-review's message:
 
 ```
 [acme/app] Self-review findings on your PR #108 "Fix cart sync"
-head 8f01a2b3c · 4 findings · fix: 3 files, +24 −7 — not built or tested here
+head 8f01a2b3c · 4 findings · fix: 3 files, +24 −7 — lint passed, not built or tested here
 
 2. FIXED · CartRepo.kt:88 · null list from the server now handled
 3. WON'T FIX · CartView.kt:40 · the reload is intended
@@ -565,7 +565,31 @@ Reply to this message: "push" · "diff" · "again: …"
 https://github.com/acme/app/pull/108
 ```
 
-Each line is the session's verdict line, else `<verdict> · <why>`. Without a patch the head line says `no code change` and only `"again: …"` is offered; a fix that touches protected files is named and offered as `push anyway` (and the **Push anyway…** button). Replies: `push` commits the fix as `fix(<ticket>): self-review findings on #108` (`fix: self-review findings on #108` without a ticket key) with the same checks as a threads fix, and answers without a `post replies` hint; `diff` sends the patch; `again: <instruction>` re-runs with your words on the PR's self-review at its current head (`again: leave 3 as it is`). Any other command answers `This is a findings message: reply "push", "diff" or "again: …". Nothing was done.`; text the grammar does not know answers `Not understood; nothing was done. Reply like "push", "diff" or "again: …".` (no model fallback). The session fails the job when it writes no `verdicts.json` (`no verdicts written`), or one without exactly one verdict per finding (`report unreadable: <why>`); Prepare fails it when the self-review's report is no longer there or is of another head (`the self-review's report is gone`). After a push the PR's head moved: nothing runs by itself, and **Self-review** is offered again.
+Each line is the session's verdict line, else `<verdict> · <why>`. Without a patch the head line says `no code change` and only `"again: …"` is offered; a fix that touches protected files is named and offered as `push anyway` (and the **Push anyway…** button), and so is one that failed lint; `lint passed` in the head line, or a lint line under it, is the fix's [lint](#linting-a-fix). Replies: `push` commits the fix as `fix(<ticket>): self-review findings on #108` (`fix: self-review findings on #108` without a ticket key) with the same checks as a threads fix, and answers without a `post replies` hint; `diff` sends the patch; `again: <instruction>` re-runs with your words on the PR's self-review at its current head (`again: leave 3 as it is`). Any other command answers `This is a findings message: reply "push", "diff" or "again: …". Nothing was done.`; text the grammar does not know answers `Not understood; nothing was done. Reply like "push", "diff" or "again: …".` (no model fallback). The session fails the job when it writes no `verdicts.json` (`no verdicts written`), or one without exactly one verdict per finding (`report unreadable: <why>`); Prepare fails it when the self-review's report is no longer there or is of another head (`the self-review's report is gone`). After a push the PR's head moved: nothing runs by itself, and **Self-review** is offered again.
+
+#### Linting a fix
+
+A repo with a lint gate (`skill_flow.gates.lint`, else `linting.run_command` when `skill_flow.gates` is empty) and a non-empty `reviewer.process.lint_paths` lints the fix of a threads or findings job before its message offers Push. The job runs the lint command in the PR's worktree, cleaned to the PR's head plus the fix, inside the daemon's build slot, which skill runs' builds share, with the skill flow's build environment and no forge, tracker or Telegram secret. The message says how it went:
+
+- **Passed**: the head line says `fix: 1 file, +1 −0 — lint passed, not built or tested here`, and Push is offered as usual.
+- **Failed**: the lint exited with an error (`the lint found problems`) or rewrote a file of the fix (`the lint rewrote <path>`: what you would push is not what it checked). Under the head line, `Lint failed on the fix: <why>. Cleave pushes it only on "push anyway".`, then the first 5 of the output's lines that name a place in the code (else of its last lines), as the lint wrote them, paths relative to the worktree and never translated. The fix is held as one with protected files is: the message offers `push anyway` and **Push anyway…**, and `push` answers `The fix failed lint: Cleave pushes it only on "push anyway". Nothing was done.`
+- **Not run**: `Lint not run on the fix: <why>`, with the output's lines when it has any, and a plain Push: Cleave could not lint the fix, which says nothing about the fix. `<why>` is `the fix touches protected files`, `the fix touches files outside reviewer.process.lint_paths: <path>`, `the PR's base is not a plain branch name`, `the job left a file outside the fix: <path>`, `build variable <name> is not set in the daemon's environment`, `the build slot stayed busy` (after 30 minutes), `the lint timed out` (after 30 minutes), `the lint could not run: <why>` (the build tool's words, `Task 'detekt' not found in root project 'app'.` say) or `internal error: <class>`.
+
+```
+[acme/app] Threads on your PR #412 "ACME-512: …"
+head 1a2b3c4d5 · 2 drafted replies · fix: 1 file, +1 −0 — not built or tested here
+Lint failed on the fix: the lint found problems. Cleave pushes it only on "push anyway".
+app/src/main/kotlin/acme/CartRepo.kt:88:121: Exceeded max line length (120) [MaxLineLength]
+
+1. fixed · …
+2. …
+
+Reply to this message: "push anyway" · "post replies 1 2" · "text 1" · "diff" · "again: …"
+https://github.com/acme-org/acme-app/pull/412
+[Push anyway + reply all…] [Diff]
+```
+
+**What to list in `lint_paths`.** The lint runs the repo's build on the host, outside any sandbox, and the fix comes from a session that reads untrusted PR comments: a fix is linted only when every path it touches matches one of these globs (any case). List the source sets the lint only reads (`app/src/*`, `feature/*/src/*`), never a module it compiles and loads: a custom detekt or Android Lint rule module, a lint-check module, an in-repo annotation processor, an included build, or build logic (`buildSrc`, `build-logic`). Empty, the default, means no fix is linted and its message is as before. With `lint_paths` set, Gradle's files count as protected too, in any case: `*.gradle` and `*.gradle.kts` files, `gradle.properties`, `buildSrc` and `build-logic` (at the root or in a module), and `gradlew`, `gradlew.bat` and `gradle/` at the root. A fix that touches one is never linted and is pushed only on `push anyway`.
 
 #### Replies to the other lines
 

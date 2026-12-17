@@ -448,7 +448,7 @@ class ProcessPartConfig:
     helper_scripts: list[str] = field(default_factory=list)
     # The repo's author-side document for answering threads on the operator's own PRs; "" = no address jobs.
     address_doc: str = ""
-    # A fix touching a path matching one of these is never pushed.
+    # A fix touching a path matching one of these is pushed only on "push anyway", and never linted.
     address_protected: list[str] = field(default_factory=lambda: [".github/**"])
     # The paths (fnmatch, any case) a fix may touch and still be linted with the repo's lint gate; empty = a fix is
     # never linted. The lint runs code from the fix on the host: list only source the lint reads, never a module it

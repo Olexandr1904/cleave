@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from config.schemas import ReviewerConfig
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, build_board
 from orchestrator.reviewer.clone import CloneError
-from orchestrator.reviewer.fix import PATCH_NAME
+from orchestrator.reviewer.fix import PATCH_NAME, needs_anyway
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, LineTurns, Notice, plan_jobs
 from orchestrator.reviewer.lines import doc_missing_line, poll_failed_line, readiness_failed_line
@@ -182,11 +182,13 @@ def _review_info(job: Job, run: JobRun | None) -> dict:
 def _fix_info(job: Job, run: JobRun | None, pushed: bool, posting: bool) -> dict:
     """What the board shows of a PR's newest fix job (address or findings), whatever job is newer: its kind and state,
     whether it made a fix, whether that fix was pushed and whether a post of it is under way (Fix now, Fix findings…
-    and their "again" read these), and whether it touches protected files (the card's Push anyway…)."""
+    and their "again" read these), whether it touches protected files, whether it is pushed only on "push anyway"
+    (protected files or a failed lint: the card's Push anyway…) and its lint (run.fix["lint"], None without)."""
     run = run or JobRun(job.id)
     return {"id": job.id, "kind": job.kind, "state": job.state, "head": job.head_sha[:9],
             "started_at": run.started_at, "fix": bool(run.fix), "pushed": pushed, "posting": posting,
-            "protected": bool((run.fix or {}).get("protected"))}
+            "protected": bool((run.fix or {}).get("protected")), "needs_anyway": needs_anyway(run.fix or {}),
+            "lint": (run.fix or {}).get("lint")}
 
 
 def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow) -> str:

@@ -10,7 +10,7 @@ from orchestrator.reviewer.messages import (
     address_message, findings_message, fix_buttons, message_parts, recheck_message, review_buttons, review_message,
     run_review_buttons, split_message)
 from orchestrator.reviewer.report import parse_report
-from orchestrator.tg_i18n import UKRAINIAN, telegram_language
+from orchestrator.tg_i18n import UKRAINIAN, marked_texts, telegram_language
 from orchestrator.tg_live import Linked
 from tests.unit.test_reviewer_report import HEAD, REPORT
 
@@ -304,6 +304,83 @@ def test_review_message_offers_fix_only_when_fixable_with_a_confirmed_finding():
     assert questions.items
     only_questions = review_message("acme/app", 1712, "t", "", URL, 14, questions, TG, fixable=True)
     assert hint in only_questions.splitlines() and '"fix"' not in only_questions
+
+
+# --- The fix's lint ---
+
+LINT_LINES = [f"app/A.kt:{n}:1: too long [MaxLineLength]" for n in range(1, 8)]
+LINT_FAILED = {**FIX, "lint": {"result": "failed", "reason": "the lint found problems", "lines": LINT_LINES}}
+LINT_HELD = 'Lint failed on the fix: the lint found problems. Cleave pushes it only on "push anyway".'
+
+
+def lint_fix(result, reason="", lines=()):
+    return {**FIX, "lint": {"result": result, "reason": reason, "lines": list(lines)}}
+
+
+def test_a_fix_that_passed_lint_says_so_in_its_change():
+    passed = {**FIX, "lint": {"result": "passed"}}
+    text = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, passed)
+    assert text.splitlines()[1:3] == ["head 888888888 · 0 drafted replies · fix: 1 file, +1 −0 — lint passed, "
+                                      "not built or tested here", ""]
+    assert 'Reply to this message: "push" · "diff" · "again: …"' in text
+    findings = findings_message("acme/app", 108, "t", URL, "8" * 40, VERDICTS, {}, passed)
+    assert findings.splitlines()[1] == ("head 888888888 · 2 findings · fix: 1 file, +1 −0 — lint passed, "
+                                        "not built or tested here")
+
+
+def test_a_fix_that_failed_lint_shows_why_and_its_first_lines_and_asks_for_push_anyway():
+    text = address_message("acme/app", 1712, "t", URL, "8" * 40, REPLIES, {}, LINT_FAILED)
+    lines = text.splitlines()
+    assert lines[1] == "head 888888888 · 2 drafted replies · fix: 1 file, +1 −0 — not built or tested here"
+    assert lines[2:9] == [LINT_HELD, *LINT_LINES[:5], ""]
+    assert 'Reply to this message: "push anyway" · "post replies 1 3" · "text 1" · "diff" · "again: …"' in text
+    findings = findings_message("acme/app", 108, "t", URL, "8" * 40, VERDICTS, {}, LINT_FAILED).splitlines()
+    assert findings[2:9] == [LINT_HELD, *LINT_LINES[:5], ""]
+    assert 'Reply to this message: "push anyway" · "diff" · "again: …"' in findings
+
+
+def test_a_lint_that_did_not_run_says_why_and_keeps_a_plain_push():
+    fix = lint_fix("not run", "the lint could not run: Task 'detekt' not found", ["FAILURE: Build failed."])
+    text = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, fix)
+    assert text.splitlines()[2:5] == ["Lint not run on the fix: the lint could not run: Task 'detekt' not found",
+                                      "FAILURE: Build failed.", ""]
+    assert 'Reply to this message: "push" · "diff" · "again: …"' in text
+    bare = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, lint_fix("not run", "the lint timed out"))
+    assert bare.splitlines()[2:4] == ["Lint not run on the fix: the lint timed out", ""]
+
+
+def test_a_fix_with_protected_files_names_them_and_why_the_lint_did_not_run():
+    fix = {**lint_fix("not run", "the fix touches protected files"), "protected": ["app/build.gradle"]}
+    text = findings_message("acme/app", 108, "t", URL, "8" * 40, VERDICTS, {}, fix)
+    assert text.splitlines()[2:5] == [
+        'Protected files in the fix (app/build.gradle): Cleave pushes it only on "push anyway".',
+        "Lint not run on the fix: the fix touches protected files", ""]
+
+
+def test_a_lint_line_in_ukrainian_takes_its_reason_from_the_catalogue_and_its_output_raw():
+    forged = "app/A.kt:1:1: \ue000x\ue001"   # the catalogue's mark characters, as the output may hold them
+    fix = lint_fix("failed", "the lint found problems", [forged, "app/B.kt:2:1: y"])
+    with telegram_language(UKRAINIAN):
+        text = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, fix)
+        slot = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {},
+                               lint_fix("not run", "the build slot stayed busy"))
+        rewrote = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {},
+                                  lint_fix("failed", "the lint rewrote app/A.kt"))
+    assert text.splitlines()[2:5] == [
+        'Лінт виправлення не пройшов: лінт знайшов проблеми. Cleave запушить його лише на "push anyway".',
+        "app/A.kt:1:1: x", "app/B.kt:2:1: y"]
+    assert marked_texts(text) == []
+    assert slot.splitlines()[2] == "Лінт виправлення не запускався: слот збірки так і лишився зайнятим"
+    assert marked_texts(rewrote) == ["the lint rewrote app/A.kt"]   # a reason with a field: the model's to translate
+
+
+def test_a_fix_that_failed_lint_gets_push_anyway_buttons():
+    assert fix_buttons("address", "j1", REPLIES, LINT_FAILED) == [PUSH_ANYWAY_ALL, DIFF]
+    assert fix_buttons("address", "j1", [], LINT_FAILED) == [PUSH_ANYWAY, DIFF]
+    assert fix_buttons("findings", "j1", [], LINT_FAILED) == [PUSH_ANYWAY, DIFF]
+    assert fix_buttons("address", "j1", REPLIES, LINT_FAILED, pushed=True) == [REPLY_ALL, DIFF]
+    assert fix_buttons("address", "j1", REPLIES, lint_fix("not run", "the lint timed out")) == [PUSH_ALL, DIFF]
+    assert fix_buttons("findings", "j1", [], {**FIX, "lint": {"result": "passed"}}) == [PUSH, DIFF]
 
 
 def test_after_the_push_only_reply_all_and_diff_remain():
