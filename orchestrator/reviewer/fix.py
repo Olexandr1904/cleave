@@ -57,7 +57,8 @@ async def capture_fix(worktree: Path, patch: Path, protected: list[str], *, time
     Everything in the worktree is staged and written to `patch` as a binary-safe diff against the head (no
     external diff, no textconv); a binary file counts 0 added and 0 deleted lines. A patch over MAX_PATCH_BYTES
     is deleted and raises FixError, as does a failed git command, and a worktree that holds a nested git
-    repository. `protected`: patterns (fnmatch) whose paths are listed, since such a fix is never pushed."""
+    repository. `protected`: patterns (fnmatch, any case) whose paths are listed, since such a fix is never
+    pushed."""
     patch.unlink(missing_ok=True)  # an earlier run's: no patch must mean no file
     # Before any git runs here: the session can write a `.git` into a directory below the worktree. git would
     # stage that directory as a link to a commit, and where the head has a submodule at it, git starts a git of
@@ -79,8 +80,36 @@ async def capture_fix(worktree: Path, patch: Path, protected: list[str], *, time
     if size > MAX_PATCH_BYTES:
         patch.unlink()
         raise FixError(f"the fix is too large: {size} bytes")
-    hits = [f["path"] for f in files if any(fnmatch.fnmatchcase(f["path"], p) for p in protected)]
-    return {"files": files, "protected": hits, "bytes": size}
+    return {"files": files, "protected": protected_paths([f["path"] for f in files], protected), "bytes": size}
+
+
+def protected_paths(paths: list[str], patterns: list[str]) -> list[str]:
+    """The paths a pattern (fnmatch) matches, in order. Without regard to case: on the host's APFS
+    `BUILDSRC/Build.Gradle` is the file `buildSrc/build.gradle`."""
+    folded = [p.casefold() for p in patterns]
+    return [path for path in paths if any(fnmatch.fnmatchcase(path.casefold(), p) for p in folded)]
+
+
+async def exact_worktree(worktree: Path, *, timeout: float = 300.0) -> str:
+    """After capture_fix: remove every untracked and ignored file, so the worktree holds the head and the staged fix
+    alone; "" then, else the first path still left. An ignored file never reaches the patch, so the protected check
+    never sees it, and a build would still read it (a `buildSrc/` that ignores itself)."""
+    await _git(worktree, ["clean", "-ffdqx"], timeout)
+    status = await _git(worktree, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all"],
+                        timeout)
+    entries = iter(status.split("\0"))
+    for entry in entries:
+        if entry[:2] in ("??", "!!"):
+            return entry[3:]
+        if "R" in entry[:2] or "C" in entry[:2]:
+            next(entries, None)   # a rename's or copy's source path
+    return ""
+
+
+async def lint_changes(worktree: Path, *, timeout: float = 300.0) -> str:
+    """The first tracked path whose content in the worktree differs from the staged fix, "" when none does."""
+    changed = await _git(worktree, ["diff", "--name-only", "-z"], timeout)
+    return next(filter(None, changed.split("\0")), "")
 
 
 def fix_summary(fix: dict) -> tuple[int, int, int]:

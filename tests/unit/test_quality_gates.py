@@ -4,7 +4,13 @@ from pathlib import Path
 
 from config.schemas import BuildConfig, LintConfig, RepoConfig
 from config.schemas import TestConfig as GateTestConfig  # aliased: pytest tries to collect Test*
-from orchestrator.quality_gates import GateResult, describe_gates, failing_hard_gates, run_gates
+from orchestrator.quality_gates import (
+    GateResult,
+    describe_gates,
+    failing_hard_gates,
+    gate_findings,
+    run_gates,
+)
 
 
 def _config(test_cmd: str = "", lint_cmd: str = "", build_cmd: str = "") -> RepoConfig:
@@ -130,3 +136,28 @@ def test_the_configured_commands_are_listed_for_the_agent_word_for_word():
 def test_a_repo_without_gates_tells_the_agent_there_are_none():
     assert describe_gates(_config()).startswith("None are configured")
     assert describe_gates(None) == describe_gates(_config())
+
+
+# --- the lines of a gate's output that name a place in the code ---
+
+def test_gate_findings_keep_the_lines_that_name_a_file_and_line():
+    output = "> Task :app:detekt\n  app/A.kt:3:1: too long [MaxLineLength]  \nBUILD FAILED in 4s\n"
+    assert gate_findings(output) == ["app/A.kt:3:1: too long [MaxLineLength]"]
+
+
+def test_gate_findings_keep_the_first_twenty():
+    output = "\n".join(f"app/A.kt:{n}: x" for n in range(1, 31))
+    assert gate_findings(output) == [f"app/A.kt:{n}: x" for n in range(1, 21)]
+
+
+def test_gate_findings_cut_a_long_line():
+    line = "app/A.kt:3: " + "x" * 388
+    assert gate_findings(line) == [line[:300] + "…"]
+
+
+def test_gate_findings_strip_the_prefix():
+    assert gate_findings("/w/app/A.kt:3:1: x\n", strip_prefix="/w/") == ["app/A.kt:3:1: x"]
+
+
+def test_gate_findings_without_a_finding():
+    assert gate_findings("BUILD FAILED\nsee the log\n") == []

@@ -5,6 +5,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import os
 import shutil
 import stat
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from orchestrator.reviewer import runner as runner_module
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.clone import ReviewClone
 from orchestrator.reviewer.db import connect
-from orchestrator.reviewer.fix import FixError
+from orchestrator.reviewer.fix import FixError, protected_paths
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.lines import drift_line, login_line
 from orchestrator.reviewer.messages import (
@@ -117,12 +118,14 @@ class Rig:
     """A runner on a real store and switches, a fixed clock, a fake clone, chat and event bus; prepare and
     run_session patched on the runner module (the fake session writes what `write` writes)."""
     def __init__(self, tmp_path, monkeypatch, repos=("app",), idle_seconds=0.01, chat=True, clone=FakeClone,
-                 ledgers_dir=None, max_parallel=6, min_free_bytes=0, cfg=CFG):
+                 ledgers_dir=None, max_parallel=6, min_free_bytes=0, cfg=CFG, lint_command="", build_env=(),
+                 build_slot=None, environ=ENV):
         conn = connect(tmp_path / "rv" / "reviewer.db")
         self.store, self.switches = ReviewerStore(conn), Switches(conn)
         self.t, self.tmp, self.forge = T0, tmp_path, FakeForge()
         self.pr = PR
-        self.contexts = [RepoContext("acme", r, cfg, clone(tmp_path / f"clone-{r}"), None, self.forge)
+        self.contexts = [RepoContext("acme", r, cfg, clone(tmp_path / f"clone-{r}"), None, self.forge,
+                                     lint_command=lint_command, build_env=build_env)
                          for r in repos]
         self.clone = self.contexts[0].clone
         self.store.replace_board(SCOPE, {1712: board_row()})
@@ -137,7 +140,7 @@ class Rig:
             lambda key, status: self.auth.append((key, status)), self.chat, object(), {"acme": "tracker"},
             RunnerConfig(tmp_path / "rv" / "jobs", [tmp_path / ".env"], JOBS, ledgers_dir,
                          max_parallel=max_parallel, min_free_bytes=min_free_bytes),
-            event_bus=self, now=lambda: self.t, environ=ENV, idle_seconds=idle_seconds)
+            event_bus=self, now=lambda: self.t, environ=environ, idle_seconds=idle_seconds, build_slot=build_slot)
         monkeypatch.setattr(runner_module, "prepare", self._prepare)
         monkeypatch.setattr(runner_module, "run_session", self._session)
     def emit(self, event_type, message, *, project_id=None, data=None):
@@ -1775,22 +1778,41 @@ def write_address(paths, plan=ADDRESS_PLAN):
     (paths.run_dir / "tg_lines.json").write_text(json.dumps({"1": "FIXED · a.kt:3 · null check"}))
     (paths.worktree / "a.kt").write_text("fixed\n")
 
-def address_rig(tmp_path, monkeypatch, fix=FIX, clean=None):
-    """The rig with the operator's own PR on the board, and require_clean and capture_fix faked (FakeClone runs no
-    git); `clean`: the FixError require_clean raises."""
-    rig = Rig(tmp_path, monkeypatch)
+def address_rig(tmp_path, monkeypatch, fix=FIX, clean=None, **kw):
+    """The rig (`kw` its own) with the operator's own PR on the board, and require_clean, capture_fix,
+    exact_worktree and lint_changes faked (FakeClone runs no git); `clean`: the FixError require_clean raises. The
+    fake capture lists the fix's protected paths as the real one matches them; exact_worktree returns `rig.left`,
+    lint_changes `rig.rewrote`; `rig.calls` holds the order of the fix's git steps and the lint command."""
+    rig = Rig(tmp_path, monkeypatch, **kw)
     rig.store.replace_board(SCOPE, {1712: dataclasses.replace(board_row(actions=("answer_threads",)), roles=["author"])})
-    rig.write, rig.captured = write_address, []
+    rig.write, rig.captured, rig.calls, rig.left, rig.rewrote = write_address, [], [], "", ""
     async def capture(worktree, patch, protected, **kw):
         rig.captured.append((worktree, patch, protected))
+        rig.calls.append("capture")
         if isinstance(fix, Exception):
             raise fix
-        return fix
+        return fix and {**fix, "protected": protected_paths([f["path"] for f in fix["files"]], protected)}
     async def require_clean(worktree, **kw):
         if clean is not None:
             raise clean
+    async def exact_worktree(worktree, **kw):
+        assert worktree == rig.paths.worktree
+        rig.calls.append("exact")
+        return rig.left
+    async def lint_changes(worktree, **kw):
+        assert worktree == rig.paths.worktree
+        rig.calls.append("changes")
+        return rig.rewrote
+    real_command = runner_module.run_command
+    async def run_command(argv, **kw):
+        rig.calls.append("command")
+        rig.argv, rig.command_env = argv, kw["env"]
+        return await real_command(argv, **kw)
     monkeypatch.setattr(runner_module, "capture_fix", capture)
     monkeypatch.setattr(runner_module, "require_clean", require_clean)
+    monkeypatch.setattr(runner_module, "exact_worktree", exact_worktree)
+    monkeypatch.setattr(runner_module, "lint_changes", lint_changes)
+    monkeypatch.setattr(runner_module, "run_command", run_command)
     return rig
 
 async def test_address_job_keeps_plan_fix_and_sends_the_message(tmp_path, monkeypatch):
@@ -2080,3 +2102,179 @@ async def test_the_session_gets_the_repos_attribution_switch(tmp_path, monkeypat
     rig.contexts[0].cleave_attribution = switch
     await rig.runner.run_job(rig.add_job())
     assert rig.session_kw["cleave_attribution"] is switch
+
+
+# --- The fix's lint ---
+
+# For a lint command that runs more than the shell's builtins: the rig's environment has no PATH.
+WITH_PATH = {**ENV, "PATH": os.environ["PATH"]}
+CLONE_TOKEN = "tok_clone_not_real"
+
+def lint_rig(tmp_path, monkeypatch, lint_command, **kw):
+    """address_rig with the repo's lint command and the daemon's build slot (`rig.slot`, one wide)."""
+    slot = asyncio.Semaphore(1)
+    rig = address_rig(tmp_path, monkeypatch, lint_command=lint_command, build_slot=slot, **kw)
+    rig.slot = slot
+    return rig
+
+async def run_address(rig):
+    job = rig.add_job("address", key=f"{HEAD}:T1")
+    await rig.runner.run_job(job)
+    return job, rig.store.run(job.id)
+
+def not_run(reason, lines=()):
+    return {"result": "not run", "reason": reason, "lines": list(lines)}
+
+async def test_lint_passes(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":")
+    job, run = await run_address(rig)
+    assert rig.state(job) == ("done", "")
+    assert run.fix == {**FIX, "lint": {"result": "passed"}}
+    assert rig.argv == ["/bin/sh", "-c", ":"]
+    assert rig.calls == ["capture", "exact", "command", "changes"]
+
+async def test_lint_failure_keeps_the_finding_lines(tmp_path, monkeypatch):
+    # The command runs in the worktree: $PWD is the worktree's path, as Gradle prints it before a finding.
+    rig = lint_rig(tmp_path, monkeypatch,
+                   'echo "$PWD/app/A.kt:3:1: too long [MaxLineLength]"; echo "BUILD FAILED"; exit 1')
+    job, run = await run_address(rig)
+    assert rig.state(job) == ("done", "")
+    assert run.fix["lint"] == {"result": "failed", "reason": "the lint found problems",
+                               "lines": ["app/A.kt:3:1: too long [MaxLineLength]"]}
+    assert run.fix["files"] == FIX["files"]
+
+async def test_lint_failure_without_a_finding_keeps_the_last_lines(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch,
+                   'i=0; while [ $i -lt 20 ]; do i=$((i+1)); echo "line $i"; echo; done; exit 2')
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "failed", "reason": "the lint found problems",
+                               "lines": [f"line {n}" for n in range(6, 21)]}
+
+async def test_lint_never_runs_on_protected_files(tmp_path, monkeypatch):
+    marker = tmp_path / "ran"
+    fix = {"files": [{"path": "a.kt", "added": 3, "deleted": 1}, {"path": "App/Build.Gradle.kts", "added": 1,
+                                                                   "deleted": 0}], "protected": [], "bytes": 200}
+    rig = lint_rig(tmp_path, monkeypatch, f"touch {marker}", fix=fix, environ=WITH_PATH)
+    job, run = await run_address(rig)
+    assert rig.state(job) == ("done", "") and not marker.exists() and rig.calls == ["capture"]
+    assert rig.captured[0][2] == [".github/**", *runner_module.BUILD_LOGIC]
+    assert run.fix["protected"] == ["App/Build.Gradle.kts"]
+    assert run.fix["lint"] == not_run("the fix touches protected files")
+
+async def test_lint_waits_for_an_exact_worktree(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":")
+    rig.left = "buildSrc/build.gradle"
+    job, run = await run_address(rig)
+    assert rig.state(job) == ("done", "") and rig.calls == ["capture", "exact"]   # no command
+    assert run.fix["lint"] == not_run("the job left a file outside the fix: buildSrc/build.gradle")
+    rig = lint_rig(tmp_path / "second", monkeypatch, ":")
+    await run_address(rig)
+    assert rig.calls.index("exact") < rig.calls.index("command")
+
+async def test_lint_output_and_environment_hold_no_secret(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, f'env; echo "app/A.kt:1: {CLONE_TOKEN}"; echo {CLONE_TOKEN}; exit 1',
+                   environ=WITH_PATH)
+    rig.clone._token = CLONE_TOKEN
+    job, run = await run_address(rig)
+    assert run.fix["lint"]["result"] == "failed" and run.fix["lint"]["lines"] == ["app/A.kt:1: ***"]
+    assert "ghp_not_real" not in rig.command_env.values() and "GH_TOKEN" not in rig.command_env
+    stored = json.dumps(dataclasses.asdict(rig.store.run(job.id)))
+    for secret in (CLONE_TOKEN, "ghp_not_real"):
+        assert secret not in stored and all(secret not in text for text in rig.chat.texts)
+
+async def test_lint_output_without_a_finding_holds_no_secret(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, f"env; echo {CLONE_TOKEN}; exit 1", environ=WITH_PATH)
+    rig.clone._token = CLONE_TOKEN
+    job, run = await run_address(rig)
+    assert run.fix["lint"]["lines"][-1] == "***"
+    assert CLONE_TOKEN not in json.dumps(dataclasses.asdict(rig.store.run(job.id)))
+    assert all("ghp_not_real" not in line for line in run.fix["lint"]["lines"])
+
+def _timed_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_module, "LINT_TIMEOUT", 0.2)
+    return lint_rig(tmp_path, monkeypatch, "sleep 5", environ=WITH_PATH), not_run("the lint timed out")
+
+def _gradle_could_not_run(tmp_path, monkeypatch):
+    line = "Task 'detekt' not found in root project 'x'."
+    rig = lint_rig(tmp_path, monkeypatch, f'echo "{line}"; exit 1')
+    return rig, not_run(f"the lint could not run: {line}", [line])
+
+def _missing_build_variable(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":", build_env=("ANDROID_HOME",))
+    return rig, not_run("build variable ANDROID_HOME is not set in the daemon's environment")
+
+def _base_not_plain(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ": {base}", environ=WITH_PATH)
+    rig.pr = dataclasses.replace(PR, base=f"x$(touch {tmp_path / 'm'})")
+    return rig, not_run("the PR's base is not a plain branch name")
+
+def _slot_busy(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_module, "LINT_SLOT_WAIT", 0.05)
+    rig = lint_rig(tmp_path, monkeypatch, ":")
+    rig.held = True   # the test takes the slot before the job runs
+    return rig, not_run("the build slot stayed busy")
+
+def _command_raises(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":")
+    async def broken(argv, **kw):
+        raise RuntimeError("secret detail")
+    monkeypatch.setattr(runner_module, "run_command", broken)
+    return rig, not_run("internal error: RuntimeError")
+
+@pytest.mark.parametrize("case", [_timed_out, _gradle_could_not_run, _missing_build_variable, _base_not_plain,
+                                  _slot_busy, _command_raises])
+async def test_lint_that_cannot_run_is_not_a_failure(tmp_path, monkeypatch, caplog, case):
+    rig, lint = case(tmp_path, monkeypatch)
+    held = getattr(rig, "held", False)
+    if held:
+        await rig.slot.acquire()
+    with caplog.at_level(logging.WARNING, logger="orchestrator.reviewer.runner"):
+        job, run = await run_address(rig)
+    if held:
+        rig.slot.release()
+    assert rig.state(job) == ("done", "")
+    assert run.fix == {**FIX, "lint": lint}
+    assert not rig.slot.locked() and not (tmp_path / "m").exists() and len(rig.chat.texts) == 1
+    assert "secret detail" not in caplog.text
+
+async def test_lint_that_rewrites_files_fails(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":")
+    rig.rewrote = "app/A.kt"
+    job, run = await run_address(rig)
+    assert rig.state(job) == ("done", "")
+    assert run.fix["lint"] == {"result": "failed", "reason": "the lint rewrote app/A.kt", "lines": []}
+
+async def test_no_lint_command_no_lint(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, "")
+    _, run = await run_address(rig)
+    assert run.fix == FIX and "lint" not in run.fix
+    assert rig.captured[0][2] == [".github/**"] and rig.calls == ["capture"]
+
+async def test_no_fix_no_lint(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":", fix={})
+    _, run = await run_address(rig)
+    assert run.fix == {} and rig.calls == ["capture"]
+
+async def test_lint_holds_the_build_slot(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":")
+    seen = []
+    spied = runner_module.run_command   # the rig's spy
+    async def spy(argv, **kw):
+        seen.append(rig.slot.locked())
+        return await spied(argv, **kw)
+    monkeypatch.setattr(runner_module, "run_command", spy)
+    await run_address(rig)
+    assert seen == [True] and not rig.slot.locked()
+
+async def test_lint_base_placeholder(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "app/A.kt:1: on {base}"; exit 1')
+    rig.pr = dataclasses.replace(PR, base="release/1.2")
+    _, run = await run_address(rig)
+    assert rig.argv == ["/bin/sh", "-c", 'echo "app/A.kt:1: on release/1.2"; exit 1']
+    assert run.fix["lint"]["lines"] == ["app/A.kt:1: on release/1.2"]
+
+async def test_lint_runs_on_a_findings_fix_too(tmp_path, monkeypatch):
+    rig = findings_rig(tmp_path, monkeypatch, lint_command=":", build_slot=asyncio.Semaphore(1))
+    job = add_findings(rig)
+    await rig.runner.run_job(job)
+    assert rig.store.run(job.id).fix == {**FIX, "lint": {"result": "passed"}}

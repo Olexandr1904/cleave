@@ -825,3 +825,30 @@ def test_contexts_carry_the_repos_attribution_switch(tmp_path):
     contexts = {ctx.repo_id: ctx for ctx in _reviewer_contexts(_global(tmp_path), projects, on_auth_failure)}
     assert (contexts["app"].cleave_attribution, contexts["web"].cleave_attribution) == (True, False)
     assert contexts["web"].commit_author == ("Cleave Bot", "cleave@pipeline.local")
+
+
+def test_contexts_carry_the_repos_lint_gate_and_build_variables(tmp_path):
+    gates, staged, no_lint = (_repo(name, reviews=True) for name in ("acme-app", "acme-web", "acme-api"))
+    gates.skill_flow.gates = {"lint": "./gradlew detekt"}
+    gates.linting.run_command = "./gradlew ktlintCheck"
+    gates.skill_flow.build_env = ["ANDROID_HOME", "JAVA_HOME"]
+    staged.linting.run_command = "./gradlew ktlintCheck"   # skill_flow.gates empty: the staged flow's command
+    no_lint.skill_flow.gates = {"test": "./gradlew test", "build": "./gradlew assemble"}
+    no_lint.linting.run_command = "./gradlew ktlintCheck"   # skill_flow.gates set: the staged one is not read
+    projects = {"acme": LoadedProject(repos={"app": gates, "web": staged, "api": no_lint})}
+    on_auth_failure, _ = _reporters()
+    contexts = {ctx.repo_id: ctx for ctx in _reviewer_contexts(_global(tmp_path), projects, on_auth_failure)}
+    assert {repo: ctx.lint_command for repo, ctx in contexts.items()} == {
+        "app": "./gradlew detekt", "web": "./gradlew ktlintCheck", "api": ""}
+    assert contexts["app"].build_env == ("ANDROID_HOME", "JAVA_HOME") and contexts["web"].build_env == ()
+
+
+def test_main_gives_the_runner_the_daemons_build_slot(tmp_path, monkeypatch):
+    from orchestrator import build_env
+    slots = []
+    real = build_env.build_slot
+    monkeypatch.setattr(build_env, "build_slot", lambda cfg: slots.append(real(cfg)) or slots[-1])
+    _, built, _ = _run_main(tmp_path, monkeypatch, [SimpleNamespace(scope="acme/app")])
+    # The one slot of the daemon, which the skill runner takes too: a reviewer lint and a skill build never overlap.
+    [slot] = slots
+    assert built["runner"].kwargs["build_slot"] is slot

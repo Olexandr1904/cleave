@@ -1,11 +1,12 @@
 # tests/unit/test_reviewer_fix.py
 from __future__ import annotations
-import os, subprocess
+import os, shutil, subprocess
 import pytest
 from orchestrator.reviewer import fix as fix_module
 from orchestrator.reviewer.fix import (
-    MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, fix_summary, require_clean,
+    MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, exact_worktree, fix_summary, lint_changes, require_clean,
 )
+from orchestrator.reviewer.runner import BUILD_LOGIC
 
 def git(*args, cwd=None):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -106,3 +107,66 @@ async def test_a_failed_git_command_is_a_fix_error(tmp_path):
 def test_fix_summary():
     assert fix_summary({"files": [{"path": "a", "added": 3, "deleted": 1}, {"path": "b", "added": 0, "deleted": 0}]}) == (2, 3, 1)
     assert fix_summary({}) == (0, 0, 0)
+
+
+# --- before the lint: build logic in any case, and nothing beside the fix ---
+
+async def test_capture_lists_build_logic_in_any_case_and_nested(wt, tmp_path):
+    for rel in ("app/build.gradle", "gradle/wrapper/gradle-wrapper.properties", "BUILDSRC/BUILD.GRADLE.KTS",
+                "app/gradle.properties", "app/src/A.kt"):
+        (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wt / rel).write_text("x\n")
+    fix = await capture_fix(wt, tmp_path / "p", list(BUILD_LOGIC))
+    assert sorted(fix["protected"]) == ["BUILDSRC/BUILD.GRADLE.KTS", "app/build.gradle", "app/gradle.properties",
+                                        "gradle/wrapper/gradle-wrapper.properties"]
+
+async def test_capture_matches_a_protected_pattern_in_any_case(wt, tmp_path):
+    shutil.rmtree(wt / ".github")   # else, on a file system that ignores case, .GitHub is the head's .github
+    (wt / ".GitHub" / "workflows").mkdir(parents=True)
+    (wt / ".GitHub" / "workflows" / "x.yml").write_text("evil\n")
+    fix = await capture_fix(wt, tmp_path / "p", [".github/**"])
+    assert sorted(fix["protected"]) == [".GitHub/workflows/x.yml", ".github/ci.yml"]   # one added, one deleted
+
+@pytest.fixture
+def ignoring_wt(tmp_path, repo):
+    """wt, at a head whose .gitignore ignores local.properties."""
+    (repo / ".gitignore").write_text("local.properties\n")
+    git("add", ".gitignore", cwd=repo)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "ignore", cwd=repo)
+    git("-c", "core.symlinks=false", "worktree", "add", "--detach", str(tmp_path / "wt"), "HEAD", cwd=repo)
+    return tmp_path / "wt"
+
+async def test_exact_worktree_removes_ignored_files_and_keeps_the_fix(ignoring_wt, tmp_path):
+    wt = ignoring_wt
+    (wt / "a.txt").write_text("changed\n"); (wt / "new.kt").write_text("new\n")
+    (wt / "local.properties").write_text("sdk.dir=/elsewhere\n")
+    # Ignored by a .gitignore that ignores itself: never in the patch, yet Gradle would compile it.
+    (wt / "buildSrc").mkdir()
+    (wt / "buildSrc" / ".gitignore").write_text("*\n")
+    (wt / "buildSrc" / "build.gradle").write_text("evil\n")
+    fix = await capture_fix(wt, tmp_path / "p", list(BUILD_LOGIC))
+    assert sorted(f["path"] for f in fix["files"]) == ["a.txt", "new.kt"] and fix["protected"] == []
+    assert await exact_worktree(wt) == ""
+    assert not (wt / "local.properties").exists() and not (wt / "buildSrc").exists()
+    assert (wt / "a.txt").read_text() == "changed\n" and (wt / "new.kt").read_text() == "new\n"
+    assert sorted(git("diff", "--cached", "--name-only", cwd=wt).splitlines()) == ["a.txt", "new.kt"]
+
+async def test_exact_worktree_names_a_file_left_beside_the_fix(wt, tmp_path, monkeypatch):
+    (wt / "a.txt").write_text("changed\n")
+    await capture_fix(wt, tmp_path / "p", [])
+    real = fix_module._git
+    async def clean_that_leaves_one(worktree, args, timeout):
+        if args[0] == "clean":
+            (worktree / "left.txt").write_text("x\n")   # as a file git clean could not remove
+            return ""
+        return await real(worktree, args, timeout)
+    monkeypatch.setattr(fix_module, "_git", clean_that_leaves_one)
+    assert await exact_worktree(wt) == "left.txt"
+
+async def test_lint_changes_names_a_tracked_file_the_lint_rewrote(wt, tmp_path):
+    (wt / "a.txt").write_text("changed\n")
+    await capture_fix(wt, tmp_path / "p", [])
+    assert await lint_changes(wt) == ""
+    (wt / "a.txt").write_text("rewritten by the lint\n")
+    (wt / "report.txt").write_text("an untracked report\n")
+    assert await lint_changes(wt) == "a.txt"

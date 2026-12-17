@@ -248,6 +248,8 @@ class RepoContext:
     commit_author: tuple[str, str] = ("", "")  # name, email of an address job's pushed commit
     # The repo's git.cleave_attribution; off, that commit carries the host's own git identity instead.
     cleave_attribution: bool = True
+    lint_command: str = ""  # the repo's lint gate, run on an address or findings job's fix; "": none
+    build_env: tuple[str, ...] = ()  # the host variables that lint gets (skill_flow.build_env)
 
     @property
     def scope(self) -> str:

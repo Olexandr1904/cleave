@@ -31,6 +31,9 @@ _COULD_NOT_RUN = re.compile(
     re.MULTILINE,
 )
 
+# A place in the code, as linters and compilers print it: path/File.ext:line or :line:column.
+_FINDING = re.compile(r"\S+\.\w+:\d+(?::\d+)?")
+
 
 @dataclass
 class GateResult:
@@ -112,6 +115,20 @@ def run_gates(
             hard_gate=hard_gate, output_tail=output[-_OUTPUT_TAIL_CHARS:],
         ))
     return results
+
+
+def gate_findings(output: str, *, strip_prefix: str = "", limit: int = 20, width: int = 300) -> list[str]:
+    """The first `limit` lines of a gate's output that name a file and line, stripped, `strip_prefix` taken out
+    wherever a line holds it, each cut to `width` characters with "…" after a cut."""
+    found = []
+    for line in output.splitlines():
+        if not _FINDING.search(line):
+            continue
+        line = (line.replace(strip_prefix, "") if strip_prefix else line).strip()
+        found.append(line if len(line) <= width else line[:width] + "…")
+        if len(found) == limit:
+            break
+    return found
 
 
 def failing_hard_gates(results: list[GateResult]) -> list[GateResult]:

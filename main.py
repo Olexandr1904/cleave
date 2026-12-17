@@ -151,6 +151,7 @@ def _reviewer_contexts(
     from orchestrator.reviewer.forge_github import GitHubForgeReader
     from orchestrator.reviewer.poster import CommandPoster
     from orchestrator.reviewer.readiness import CommandReadiness
+    from orchestrator.skillflow.gates import gate_commands
 
     clones_dir = reviewer_db_path(global_config.reviewer).parent / "repos"
     contexts: list[RepoContext] = []
@@ -185,6 +186,8 @@ def _reviewer_contexts(
                 allowed_links=_allowed_links(repo_cfg, project.config),
                 commit_author=(repo_cfg.git.commit_author_name, repo_cfg.git.commit_author_email),
                 cleave_attribution=repo_cfg.git.cleave_attribution,
+                lint_command=gate_commands(repo_cfg).get("lint", ""),
+                build_env=tuple(repo_cfg.skill_flow.build_env),
             ))
     return contexts
 
@@ -1011,7 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir=reviewer_data / "work", max_parallel=global_config.reviewer.max_parallel_jobs,
                 min_free_bytes=global_config.workspaces.min_free_disk_gb * 1024**3,
             ),
-            event_bus=event_bus, language_of=_language_of,
+            event_bus=event_bus, language_of=_language_of, build_slot=slot,
         )
         # Edit and draft sessions read the review job's copy only; nothing is posted.
         review_edits = SmallJobRunner(
