@@ -4,7 +4,8 @@ import os, shutil, subprocess
 import pytest
 from orchestrator.reviewer import fix as fix_module
 from orchestrator.reviewer.fix import (
-    MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, exact_worktree, fix_summary, lint_changes, require_clean,
+    MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, exact_worktree, fix_summary, lint_changes, matching_paths,
+    require_clean,
 )
 from orchestrator.reviewer.runner import BUILD_LOGIC
 
@@ -113,12 +114,22 @@ def test_fix_summary():
 
 async def test_capture_lists_build_logic_in_any_case_and_nested(wt, tmp_path):
     for rel in ("app/build.gradle", "gradle/wrapper/gradle-wrapper.properties", "BUILDSRC/BUILD.GRADLE.KTS",
-                "app/gradle.properties", "app/src/A.kt"):
+                "app/gradle.properties", "included/Build-Logic/src/Conventions.kt", "build-logic", "app/src/A.kt"):
         (wt / rel).parent.mkdir(parents=True, exist_ok=True)
         (wt / rel).write_text("x\n")
     fix = await capture_fix(wt, tmp_path / "p", list(BUILD_LOGIC))
     assert sorted(fix["protected"]) == ["BUILDSRC/BUILD.GRADLE.KTS", "app/build.gradle", "app/gradle.properties",
-                                        "gradle/wrapper/gradle-wrapper.properties"]
+                                        "build-logic", "gradle/wrapper/gradle-wrapper.properties",
+                                        "included/Build-Logic/src/Conventions.kt"]
+
+def test_build_logic_takes_the_bare_directory_names():
+    # A path that is the directory's name itself: a file or a link to a commit put where the directory was.
+    assert matching_paths(["BuildSrc", "build-logic", "src/A.kt"], list(BUILD_LOGIC)) == [
+        "BuildSrc", "build-logic"]
+
+def test_matching_paths_ignore_case_and_keep_the_order():
+    assert matching_paths(["rules/Rule.kt", "App/Src/A.kt", "app/src/B.kt"], ["app/src/*"]) == [
+        "App/Src/A.kt", "app/src/B.kt"]
 
 async def test_capture_matches_a_protected_pattern_in_any_case(wt, tmp_path):
     shutil.rmtree(wt / ".github")   # else, on a file system that ignores case, .GitHub is the head's .github

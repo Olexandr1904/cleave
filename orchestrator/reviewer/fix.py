@@ -80,10 +80,10 @@ async def capture_fix(worktree: Path, patch: Path, protected: list[str], *, time
     if size > MAX_PATCH_BYTES:
         patch.unlink()
         raise FixError(f"the fix is too large: {size} bytes")
-    return {"files": files, "protected": protected_paths([f["path"] for f in files], protected), "bytes": size}
+    return {"files": files, "protected": matching_paths([f["path"] for f in files], protected), "bytes": size}
 
 
-def protected_paths(paths: list[str], patterns: list[str]) -> list[str]:
+def matching_paths(paths: list[str], patterns: list[str]) -> list[str]:
     """The paths a pattern (fnmatch) matches, in order. Without regard to case: on the host's APFS
     `BUILDSRC/Build.Gradle` is the file `buildSrc/build.gradle`."""
     folded = [p.casefold() for p in patterns]

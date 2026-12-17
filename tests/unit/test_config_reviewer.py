@@ -640,6 +640,20 @@ def test_address_settings_load():
     assert process.address_protected == [".github/**", "gradle/**"]
 
 
+def test_lint_paths_default_to_none():
+    assert ProcessPartConfig().lint_paths == []
+
+@pytest.mark.parametrize("value", ["app/src/**", [1], ["ok", None]])
+def test_lint_paths_must_be_a_list_of_strings(value):
+    with pytest.raises(ConfigError) as e:
+        _parse_reviewer_section(_with(("process.lint_paths", value)), _vcs(), "r.yaml")
+    assert e.value.field == "reviewer.process.lint_paths"
+
+def test_lint_paths_load():
+    data = _with(("process.lint_paths", ["app/src/*", "lib/src/*"]))
+    assert _parse_reviewer_section(data, _vcs(), "r.yaml").process.lint_paths == ["app/src/*", "lib/src/*"]
+
+
 def test_findings_job_defaults():
     assert ReviewerGlobalConfig().jobs["findings"] == ReviewerJobConfig("opus", "xhigh", 5400)
 

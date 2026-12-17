@@ -21,13 +21,14 @@ from orchestrator.quality_gates import GateResult, gate_findings
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, TICKET_KEY
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.clone import ReviewClone, git_file_changed, guarded_git_files
-from orchestrator.reviewer.commands import run_command
+from orchestrator.reviewer.commands import redact, run_command
 from orchestrator.reviewer.fix import (
     PATCH_NAME,
     FixError,
     capture_fix,
     exact_worktree,
     lint_changes,
+    matching_paths,
     require_clean,
 )
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX
@@ -103,14 +104,17 @@ _UNAVAILABLE_WAITS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minu
 _MAX_UNAVAILABLE = 6
 _SWEEP_EVERY = timedelta(hours=24)
 # What a lint run reads as code: Gradle's build scripts, settings, wrapper, version catalogue and build logic. With a
-# lint command these are protected too, matched in any case: the lint runs them on the host, unsandboxed, and the
-# fix was written by a session that reads untrusted PR comments.
+# lint gate these are protected too, matched in any case: the lint runs them on the host, unsandboxed, and the fix
+# was written by a session that reads untrusted PR comments. A module the lint compiles and loads matches none of
+# them: only reviewer.process.lint_paths says what a linted fix may touch.
 BUILD_LOGIC = ("*.gradle", "*.gradle.kts", "gradle.properties", "*/gradle.properties", "gradlew", "gradlew.bat",
-               "gradle/*", "buildSrc/*", "*/buildSrc/*", "build-logic/*")
+               "gradle/*", "buildSrc", "buildSrc/*", "*/buildSrc/*", "build-logic", "build-logic/*",
+               "*/build-logic/*")
 LINT_TIMEOUT = 1800  # seconds the lint command may run
 LINT_SLOT_WAIT = 1800  # seconds the lint waits for the build slot
 _LINT_TAIL = 15  # the output's last lines kept when no line names a place in the code
 _LINT_WIDTH = 300
+_LINT_MASK_MIN = 4  # a build variable's value shorter than this is not masked: "1" would mask every line number
 # The lint's reasons without a field; those with one (a path, a name, a class, the build tool's words) are composed
 # where they arise, as other reasons with a field are.
 _LINT_FOUND = N_("the lint found problems")
@@ -176,9 +180,11 @@ def _lint_not_run(reason: str, lines: list[str] | None = None) -> dict:
     return {"result": "not run", "reason": reason, "lines": lines or []}
 
 
-def _tail(output: str) -> list[str]:
-    """The output's last _LINT_TAIL lines that are not blank, each cut to _LINT_WIDTH characters."""
-    return [line.rstrip()[:_LINT_WIDTH] for line in output.splitlines() if line.strip()][-_LINT_TAIL:]
+def _tail(output: str, strip_prefix: str) -> list[str]:
+    """The output's last _LINT_TAIL lines that are not blank, stripped, `strip_prefix` taken out, each cut to
+    _LINT_WIDTH characters with "…" after a cut (as gate_findings has them)."""
+    lines = [line for line in (raw.replace(strip_prefix, "").strip() for raw in output.splitlines()) if line]
+    return [line if len(line) <= _LINT_WIDTH else line[:_LINT_WIDTH] + "…" for line in lines[-_LINT_TAIL:]]
 
 
 def _regular(path: Path) -> bool:
@@ -710,14 +716,16 @@ class JobRunner:
             await self._fail(job, f"report unreadable: {e}")
             return
         if job.kind in FIX_KINDS:
-            protected = [*ctx.cfg.process.address_protected, *(BUILD_LOGIC if ctx.lint_command else ())]
+            # Without lint_paths no fix is linted: a module the lint loads cannot be told from source by its name.
+            lint = bool(ctx.lint_command and ctx.cfg.process.lint_paths)
+            protected = [*ctx.cfg.process.address_protected, *(BUILD_LOGIC if lint else ())]
             try:
                 run.fix = await capture_fix(paths.worktree, paths.job_dir / PATCH_NAME, protected)
             except FixError as e:
                 await self._fail(job, str(e))
                 return
             # After the patch is written and the run directory kept: nothing the build writes reaches either.
-            if run.fix and ctx.lint_command:
+            if run.fix and lint:
                 run.fix = {**run.fix, "lint": await self._lint(ctx, job, paths, prepared.pr.base, run.fix)}
         tg_file = paths.job_dir / "tg_lines.json"
         tg_lines = parse_tg_lines(tg_file.read_text(encoding="utf-8", errors="replace")) if tg_file.is_file() else {}
@@ -752,9 +760,14 @@ class JobRunner:
 
     async def _run_lint(self, ctx: RepoContext, paths: JobPaths, base: str, fix: dict) -> dict:
         """The repo's lint command (`{base}`: the PR's base) in the worktree, once it holds the head and the fix
-        alone, inside the build slot, with the skill flow's build environment: no forge, tracker or Telegram secret."""
+        alone, inside the build slot, with the skill flow's build environment: no forge, tracker or Telegram secret.
+        Only a fix whose every path matches reviewer.process.lint_paths is linted."""
         if fix["protected"]:
             return _lint_not_run(_LINT_PROTECTED)
+        changed = [f["path"] for f in fix["files"]]
+        inside = set(matching_paths(changed, ctx.cfg.process.lint_paths))
+        if outside := next((path for path in changed if path not in inside), ""):
+            return _lint_not_run(f"the fix touches files outside reviewer.process.lint_paths: {outside}")
         if not_plain(base):  # it goes into a shell command
             return _lint_not_run(_LINT_BASE)
         if left := await exact_worktree(paths.worktree):
@@ -778,9 +791,13 @@ class JobRunner:
                 self._build_slot.release()
         if result.timed_out:
             return _lint_not_run(_LINT_TIMED_OUT)
-        # The whole output, before any line is cut from it: a cut could leave part of a token.
-        output = ctx.clone.redact(result.stdout + result.stderr)
-        lines = gate_findings(output, strip_prefix=f"{paths.worktree}/", width=_LINT_WIDTH) or _tail(output)
+        # The whole output, before any line is cut from it: a cut could leave part of a token. A build variable may
+        # hold one too (a signing key, a package registry's token).
+        values = [env[name] for name in ctx.build_env if len(env.get(name, "")) >= _LINT_MASK_MIN]
+        output = ctx.clone.redact(redact(result.stdout + result.stderr, values))
+        # Masked alike: a build variable may hold the start of the worktree's path.
+        prefix = ctx.clone.redact(redact(f"{paths.worktree}/", values))
+        lines = gate_findings(output, strip_prefix=prefix, width=_LINT_WIDTH) or _tail(output, prefix)
         if why := GateResult("lint", command, result.returncode, True, output).could_not_run:
             return _lint_not_run(f"the lint could not run: {why}", lines)
         if result.returncode != 0:

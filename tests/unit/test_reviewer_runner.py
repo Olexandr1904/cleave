@@ -18,7 +18,7 @@ from orchestrator.reviewer import runner as runner_module
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.clone import ReviewClone
 from orchestrator.reviewer.db import connect
-from orchestrator.reviewer.fix import FixError, protected_paths
+from orchestrator.reviewer.fix import FixError, matching_paths
 from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.lines import drift_line, login_line
 from orchestrator.reviewer.messages import (
@@ -1791,7 +1791,7 @@ def address_rig(tmp_path, monkeypatch, fix=FIX, clean=None, **kw):
         rig.calls.append("capture")
         if isinstance(fix, Exception):
             raise fix
-        return fix and {**fix, "protected": protected_paths([f["path"] for f in fix["files"]], protected)}
+        return fix and {**fix, "protected": matching_paths([f["path"] for f in fix["files"]], protected)}
     async def require_clean(worktree, **kw):
         if clean is not None:
             raise clean
@@ -2110,10 +2110,15 @@ async def test_the_session_gets_the_repos_attribution_switch(tmp_path, monkeypat
 WITH_PATH = {**ENV, "PATH": os.environ["PATH"]}
 CLONE_TOKEN = "tok_clone_not_real"
 
-def lint_rig(tmp_path, monkeypatch, lint_command, **kw):
-    """address_rig with the repo's lint command and the daemon's build slot (`rig.slot`, one wide)."""
+def lint_cfg(lint_paths):
+    return dataclasses.replace(CFG, process=dataclasses.replace(CFG.process, lint_paths=list(lint_paths)))
+
+def lint_rig(tmp_path, monkeypatch, lint_command, lint_paths=("*.kt",), **kw):
+    """address_rig with the repo's lint command and reviewer.process.lint_paths, and the daemon's build slot
+    (`rig.slot`, one wide)."""
     slot = asyncio.Semaphore(1)
-    rig = address_rig(tmp_path, monkeypatch, lint_command=lint_command, build_slot=slot, **kw)
+    rig = address_rig(tmp_path, monkeypatch, lint_command=lint_command, build_slot=slot, cfg=lint_cfg(lint_paths),
+                      **kw)
     rig.slot = slot
     return rig
 
@@ -2274,7 +2279,53 @@ async def test_lint_base_placeholder(tmp_path, monkeypatch):
     assert run.fix["lint"]["lines"] == ["app/A.kt:1: on release/1.2"]
 
 async def test_lint_runs_on_a_findings_fix_too(tmp_path, monkeypatch):
-    rig = findings_rig(tmp_path, monkeypatch, lint_command=":", build_slot=asyncio.Semaphore(1))
+    rig = findings_rig(tmp_path, monkeypatch, lint_command=":", build_slot=asyncio.Semaphore(1),
+                       cfg=lint_cfg(["*.kt"]))
     job = add_findings(rig)
     await rig.runner.run_job(job)
     assert rig.store.run(job.id).fix == {**FIX, "lint": {"result": "passed"}}
+
+def fix_of(*paths):
+    return {"files": [{"path": path, "added": 1, "deleted": 0} for path in paths], "protected": [], "bytes": 100}
+
+async def test_lint_never_runs_outside_lint_paths(tmp_path, monkeypatch):
+    # A module the lint compiles and loads (a rule set, say) matches no Gradle pattern: only lint_paths let it run.
+    marker = tmp_path / "ran"
+    fix = fix_of("app/src/main/kotlin/A.kt", "rules/src/main/kotlin/x/Rule.kt")
+    rig = lint_rig(tmp_path, monkeypatch, f"touch {marker}", lint_paths=["app/src/*"], fix=fix, environ=WITH_PATH)
+    job, run = await run_address(rig)
+    assert rig.state(job) == ("done", "") and not marker.exists() and rig.calls == ["capture"]
+    assert run.fix == {**fix, "lint": not_run(
+        "the fix touches files outside reviewer.process.lint_paths: rules/src/main/kotlin/x/Rule.kt")}
+    assert rig.captured[0][2] == [".github/**", *runner_module.BUILD_LOGIC]
+
+@pytest.mark.parametrize(("lint_paths", "top"), [(["app/src/*"], "app/src"), (["APP/Src/*"], "app/src"),
+                                                (["app/src/*"], "App/SRC")])
+async def test_lint_runs_on_a_fix_inside_lint_paths(tmp_path, monkeypatch, lint_paths, top):
+    fix = fix_of(f"{top}/main/kotlin/A.kt", f"{top}/test/kotlin/ATest.kt")
+    rig = lint_rig(tmp_path, monkeypatch, ":", lint_paths=lint_paths, fix=fix)
+    _, run = await run_address(rig)
+    assert run.fix == {**fix, "lint": {"result": "passed"}}
+
+async def test_no_lint_paths_no_lint(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, ":", lint_paths=[])
+    _, run = await run_address(rig)
+    assert run.fix == FIX and "lint" not in run.fix
+    assert rig.captured[0][2] == [".github/**"] and rig.calls == ["capture"]
+
+async def test_lint_masks_the_build_variables(tmp_path, monkeypatch):
+    # BUILD_ROOT holds the start of the worktree's path: the path is masked alike and still taken out.
+    environ = {**WITH_PATH, "SIGNING_KEY": "sk_build_not_real", "CI": "1", "BUILD_ROOT": str(tmp_path)}
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "app/A.kt:1: $SIGNING_KEY $CI"; echo "$SIGNING_KEY"; '
+                   'echo "$PWD/app/B.kt:2: x"; exit 1', build_env=("SIGNING_KEY", "CI", "BUILD_ROOT"),
+                   environ=environ)
+    job, run = await run_address(rig)
+    # A value too short to be a secret stays: masking "1" would mask every line number.
+    assert run.fix["lint"]["lines"] == ["app/A.kt:1: *** 1", "app/B.kt:2: x"]
+    assert "sk_build_not_real" not in json.dumps(dataclasses.asdict(rig.store.run(job.id)))
+
+async def test_lint_tail_strips_the_worktree_and_marks_a_cut(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "see $PWD/build/reports/detekt.html"; '
+                   's=; i=0; while [ $i -lt 400 ]; do s="${s}y"; i=$((i+1)); done; echo "$s"; exit 1')
+    _, run = await run_address(rig)
+    assert run.fix["lint"]["lines"] == ["see build/reports/detekt.html", "y" * 300 + "…"]

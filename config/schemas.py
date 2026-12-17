@@ -450,6 +450,10 @@ class ProcessPartConfig:
     address_doc: str = ""
     # A fix touching a path matching one of these is never pushed.
     address_protected: list[str] = field(default_factory=lambda: [".github/**"])
+    # The paths (fnmatch, any case) a fix may touch and still be linted with the repo's lint gate; empty = a fix is
+    # never linted. The lint runs code from the fix on the host: list only source the lint reads, never a module it
+    # compiles and loads (a rule set, an included build, an annotation processor).
+    lint_paths: list[str] = field(default_factory=list)
     # The document's section a review of a PR of sharded_min_files or more files follows in place of the steps
     # after prepare_section; "" = every PR takes those steps.
     sharded_section: str = ""

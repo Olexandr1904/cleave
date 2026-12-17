@@ -876,6 +876,7 @@ def _parse_reviewer_section(
         commands[f"reviewer.process.prepare_steps.{i}"] = check_command(step, f"reviewer.process.prepare_steps.{i}")
     check_command(process.helper_scripts, "reviewer.process.helper_scripts")
     check_command(process.address_protected, "reviewer.process.address_protected")
+    check_command(process.lint_paths, "reviewer.process.lint_paths")
 
     for name in ("doc", "run_dir", "replies_plan", "address_doc"):
         value = getattr(process, name)
