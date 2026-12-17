@@ -174,3 +174,17 @@ which the actions treat as a failed write. Jira's version is `PUT /issue/<key>` 
 - The callback-data encoding for Move, within 64 bytes.
 - The exact wording of the new strings, in the style of the existing ones.
 - Whether `interrupted` is in the parked states the actions take. It should be, if Drop takes it today.
+
+## Changed after review
+
+- Back to Unsorted, in a labelled organization, removes the trigger labels with the repo label, in one write
+  (Unsorted's Take writes them again); Move keeps them. Its order is labels, status, then the comment, which ends
+  `The ticket is back in its earlier status.` only when the status came back, else `The ticket's status was not
+  changed.`. A run with no recorded status names that as a failure (`status not restored: no earlier status
+  recorded`).
+- Move whose old label was not removed (or with no tracker) writes nothing more: no target label, no comment, no
+  status; it answers `the old label stayed; move the ticket by hand`.
+- The claim's reason is neutral (`returning to unsorted by the operator`, `moving to <repo> by the operator`); after
+  the writes it names the outcome (`back to unsorted by the operator`, `…; not all done`, `moved to <repo> by the
+  operator`, `move to <repo> failed; back to unsorted`, `move to <repo> not done`). Take again is hidden only for the
+  two clean ones.

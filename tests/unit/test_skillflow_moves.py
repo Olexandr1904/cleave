@@ -137,14 +137,17 @@ def test_knows_a_run_whose_repo_is_still_its_projects(rig):
     assert not moves.knows(rig.run(scope="initech/app"))
 
 
-async def test_unsort_labelled_removes_repo_label_comments_restores_status(rig):
+async def test_unsort_labelled_removes_repo_and_trigger_labels_restores_status_comments(rig):
+    """The trigger labels go too: on a ticket with no repo label they would leave it to no list but the label scan's
+    refusal; the Unsorted Take writes them again."""
     rig.add("acme", repo("app"), repo("parent"))
     result = await rig.moves().unsort(rig.run(facts={"status": "Open"}, outcome="no app fix"))
     names = [call[0] for call in rig.tracker.calls]
-    assert names == ["remove_labels", "add_comment", "transition_ticket"]
-    assert rig.tracker.calls[0] == ("remove_labels", "ACME-1", ["app"])
-    assert rig.tracker.calls[1][2].startswith("Cleave: ")
-    assert rig.tracker.calls[2] == ("transition_ticket", "ACME-1", "Open")
+    assert names == ["remove_labels", "transition_ticket", "add_comment"]
+    assert rig.tracker.calls[0] == ("remove_labels", "ACME-1", ["app", "ai-pipeline"])
+    assert rig.tracker.calls[1] == ("transition_ticket", "ACME-1", "Open")
+    assert rig.tracker.calls[2][2].startswith("Cleave: ")
+    assert rig.tracker.calls[2][2].endswith("The ticket is back in its earlier status.")
     assert (result.status, result.problems, result.taken, result.fell_back, result.reason) == (
         "Open", (), False, False, "")
 
@@ -163,7 +166,7 @@ async def test_unsort_comment_by_state(rig):
 async def test_unsort_label_free_writes_no_label(rig):
     rig.add("acme", repo("app"), label_free=True)
     result = await rig.moves().unsort(rig.run(facts={"status": "Open"}))
-    assert [call[0] for call in rig.tracker.calls] == ["add_comment", "transition_ticket"]
+    assert [call[0] for call in rig.tracker.calls] == ["transition_ticket", "add_comment"]
     assert result.problems == ()
 
 
@@ -172,15 +175,26 @@ async def test_unsort_status_falls_back_to_todo(rig):
     statuses = rig.projects["acme"].config.tracker.jira.statuses
     statuses.todo, statuses.in_progress = "Backlog", "Doing"
     result = await rig.moves().unsort(rig.run(facts={"status": "doing"}))
-    assert rig.tracker.calls[-1] == ("transition_ticket", "ACME-1", "Backlog")
+    assert ("transition_ticket", "ACME-1", "Backlog") in rig.tracker.calls
     assert result.status == "Backlog"
 
 
 async def test_unsort_without_status_fact_skips_transition(rig):
     rig.add("acme", repo("app"))
-    result = await rig.moves().unsort(rig.run())
-    assert "transition_ticket" not in [call[0] for call in rig.tracker.calls]
-    assert result.status == ""
+    for facts in ({}, {"status": ""}):
+        rig.tracker.calls.clear()
+        result = await rig.moves().unsort(rig.run(facts=facts))
+        assert "transition_ticket" not in [call[0] for call in rig.tracker.calls]
+        assert (result.status, result.problems) == ("", ("status not restored: no earlier status recorded",))
+        assert comments(rig)[0].endswith("The ticket's status was not changed.")
+
+
+async def test_unsort_comment_says_the_status_was_not_changed_when_its_transition_failed(rig):
+    rig.add("acme", repo("app"))
+    rig.tracker.errors["transition_ticket"] = RuntimeError("down")
+    result = await rig.moves().unsort(rig.run(state="stopped", facts={"status": "Open"}))
+    assert comments(rig) == ["Cleave stopped work on this ticket in app. The ticket's status was not changed."]
+    assert (result.status, result.problems) == ("", ("status not restored: RuntimeError",))
 
 
 async def test_unsort_keeps_going_after_a_failed_write(rig, caplog):
@@ -188,7 +202,7 @@ async def test_unsort_keeps_going_after_a_failed_write(rig, caplog):
     response = httpx.Response(403, request=httpx.Request("PUT", "https://acme.example"))
     rig.tracker.errors["remove_labels"] = httpx.HTTPStatusError("tracker-said-this", request=response.request, response=response)
     result = await rig.moves().unsort(rig.run(facts={"status": "Open"}))
-    assert [call[0] for call in rig.tracker.calls] == ["add_comment", "transition_ticket"]
+    assert [call[0] for call in rig.tracker.calls] == ["transition_ticket", "add_comment"]
     assert result.problems == ("label not removed: HTTPStatusError 403",)
     assert "ACME-1: label not removed: HTTPStatusError 403" in caplog.text
     assert "tracker-said-this" not in caplog.text   # never the error's own message
@@ -230,7 +244,8 @@ async def test_move_refused_falls_back_to_unsorted(rig):
     rig.take.refusal = "paused"
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
     names = [call[0] for call in rig.tracker.calls]
-    assert names == ["remove_labels", "add_labels", "take", "remove_labels", "add_comment", "transition_ticket"]
+    assert names == ["remove_labels", "add_labels", "take", "remove_labels", "transition_ticket", "add_comment"]
+    # Only the target's label: Move keeps the trigger labels.
     assert rig.tracker.calls[3] == ("remove_labels", "ACME-1", ["parent"])
     assert (result.taken, result.fell_back, result.reason, result.status) == (False, True, "paused", "Open")
     assert rig.store.runs_for_ticket("acme/parent", "ACME-1") == []
@@ -241,11 +256,11 @@ async def test_move_does_not_take_when_the_old_label_stayed(rig):
     rig.add("acme", repo("app"), repo("parent"))
     rig.tracker.errors["remove_labels"] = RuntimeError("down")
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
-    assert "take" not in [call[0] for call in rig.tracker.calls]
-    # Still labelled for app: not back in Unsorted, whatever the writes after.
+    # Still labelled for app: no further write, not the target's label, no comment, no status.
+    assert rig.tracker.calls == []
     assert (result.taken, result.fell_back, result.reason) == (False, False,
                                                                "the old label stayed; move the ticket by hand")
-    assert result.problems[0] == "label not removed: RuntimeError"
+    assert result.problems == ("label not removed: RuntimeError",)
 
 
 async def test_move_take_that_raises_falls_back(rig):
@@ -253,7 +268,7 @@ async def test_move_take_that_raises_falls_back(rig):
     rig.take.error = RuntimeError("boom")
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
     assert (result.taken, result.fell_back, result.reason, result.status) == (False, True, "RuntimeError", "Open")
-    assert [call[0] for call in rig.tracker.calls][-3:] == ["remove_labels", "add_comment", "transition_ticket"]
+    assert [call[0] for call in rig.tracker.calls][-3:] == ["remove_labels", "transition_ticket", "add_comment"]
 
 
 async def test_move_does_not_take_when_the_new_label_was_not_added(rig):

@@ -62,7 +62,11 @@ class TicketMoves:
     async def unsort(self, run: SkillRun) -> MoveResult:
         project_id, _, repo_id = run.scope.partition("/")
         problems: list[str] = []
-        status = await self._restore(run, project_id, self._label(project_id, repo_id), problems)
+        label = self._label(project_id, repo_id)
+        # The trigger labels too: a ticket with them and no repo label is taken by nothing but Unsorted's Take, which
+        # writes them again.
+        labels = [label, *self._projects[project_id].config.tracker.jira.trigger_labels] if label else []
+        status = await self._restore(run, project_id, labels, problems)
         return MoveResult(False, tuple(problems), status, False, "")
 
     async def move(self, run: SkillRun, repo_id: str, text: str) -> MoveResult:
@@ -74,23 +78,24 @@ class TicketMoves:
         project = self._projects[project_id]
         old_label, new_label = self._label(project_id, old_repo), self._label(project_id, repo_id)
         problems: list[str] = []
-        removed = added = True
-        if tracker is not None:
-            if old_label:
-                removed = await _write(problems, run.ticket_id, "label not removed",
-                                       tracker.remove_labels(run.ticket_id, [old_label]))
-            if new_label:
-                added = await _write(problems, run.ticket_id, "label not added",
-                                     tracker.add_labels(run.ticket_id, [new_label]))
         free = is_label_free(project)
-        scope = scope_of(project_id, repo_id)
-        before = {each.id for each in self._store.runs_for_ticket(scope, run.ticket_id)}
         # The take of a labelled ticket routes by its first repo label: with the old one still on, or the new one
         # missing, it would go back to the old repo, or nowhere.
-        if not free and (tracker is None or not removed):
-            # Still labelled for the old repo: not back in Unsorted, whatever the writes below do.
-            await self._restore(run, project_id, new_label, problems)
+        removed = added = True
+        if not free and tracker is None:
+            problems.append("no tracker")
+            removed = False
+        elif old_label:
+            removed = await _write(problems, run.ticket_id, "label not removed",
+                                   tracker.remove_labels(run.ticket_id, [old_label]))
+        if not removed:
+            # Still labelled for the old repo, as the take left it: any write more would leave it half undone.
             return MoveResult(False, tuple(problems), "", False, "the old label stayed; move the ticket by hand")
+        if tracker is not None and new_label:
+            added = await _write(problems, run.ticket_id, "label not added",
+                                 tracker.add_labels(run.ticket_id, [new_label]))
+        scope = scope_of(project_id, repo_id)
+        before = {each.id for each in self._store.runs_for_ticket(scope, run.ticket_id)}
         if not free and not added:
             reason = "the labels were not swapped"
         else:
@@ -123,7 +128,7 @@ class TicketMoves:
                     return MoveResult(False, tuple(problems), "", False, f"taken into another repo, not {repo_id}")
         if reason:
             # In neither repo otherwise: the label scan refuses a ticket that has any run, even an ended one.
-            status = await self._restore(run, project_id, new_label, problems)
+            status = await self._restore(run, project_id, [new_label] if new_label else [], problems)
             return MoveResult(False, tuple(problems), status, True, reason)
         return MoveResult(True, tuple(problems), "", False, "")
 
@@ -132,20 +137,23 @@ class TicketMoves:
         project = self._projects[project_id]
         return "" if is_label_free(project) else project.repos[repo_id].tracker_label
 
-    async def _restore(self, run: SkillRun, project_id: str, label: str, problems: list[str]) -> str:
-        """Back to Unsorted's writes: `label` removed, the comment, the status from before the take. Answers the status
-        restored, "" when none was."""
+    async def _restore(self, run: SkillRun, project_id: str, labels: list[str], problems: list[str]) -> str:
+        """Back to Unsorted's writes: `labels` removed, the status from before the take, then the comment, which says
+        whether the status came back. Answers the status restored, "" when none was."""
         tracker = self._tracker_for(project_id)
         if tracker is None:
             problems.append("no tracker")
             return ""
-        if label:
-            await _write(problems, run.ticket_id, "label not removed", tracker.remove_labels(run.ticket_id, [label]))
-        await _write(problems, run.ticket_id, "comment not posted", tracker.add_comment(run.ticket_id, _comment(run)))
+        if labels:
+            await _write(problems, run.ticket_id, "label not removed", tracker.remove_labels(run.ticket_id, labels))
         status = self._status(run)
-        if status and not await _write(problems, run.ticket_id, "status not restored",
-                                       tracker.transition_ticket(run.ticket_id, status)):
-            return ""
+        if not status:
+            problems.append("status not restored: no earlier status recorded")
+        elif not await _write(problems, run.ticket_id, "status not restored",
+                              tracker.transition_ticket(run.ticket_id, status)):
+            status = ""
+        await _write(problems, run.ticket_id, "comment not posted",
+                     tracker.add_comment(run.ticket_id, _comment(run, restored=bool(status))))
         return status
 
     def _status(self, run: SkillRun) -> str:
@@ -169,15 +177,16 @@ def _handoff(run: SkillRun, old_repo: str, text: str) -> str:
             f"## The last text of the session in {old_repo}\n\n{text}\n")
 
 
-def _comment(run: SkillRun) -> str:
-    """Cleave's own words, in English: the session's text is in the operator's language."""
+def _comment(run: SkillRun, *, restored: bool) -> str:
+    """Cleave's own words, in English: the session's text is in the operator's language. `restored`: whether the
+    ticket's earlier status was written back."""
     repo_id = run.scope.partition("/")[2]
     if run.state == "no_change":
         outcome = f" ({run.outcome})" if run.outcome else ""
         text = f"Cleave: {repo_id} has nothing to change for this ticket{outcome}."
     else:
         text = f"Cleave stopped work on this ticket in {repo_id}."
-    text += " The ticket is back in its earlier status."
+    text += " The ticket is back in its earlier status." if restored else " The ticket's status was not changed."
     return f"{text}\n\n{run.status_line}" if run.status_line else text
 
 
