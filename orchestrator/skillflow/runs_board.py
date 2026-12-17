@@ -26,6 +26,8 @@ _OFFER_NAMES = {"text": "reply"}
 # A Jira key: the board's take (dashboard/runs_api.py) takes no other (Trello's cards are not taken from the
 # board), so Take again is offered only for one.
 TAKE_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*-[0-9]+")
+# A clean move's reason, for any repo.
+_MOVED = re.compile(re.escape(MOVED_REASON).replace(re.escape("{repo}"), ".+"))
 
 
 class RunsBoard:
@@ -117,8 +119,9 @@ class RunsBoard:
     def _takes_again(self, run: SkillRun) -> bool:
         """A dropped or failed run whose ticket the board may take again: its scope is served, its key is one the
         take accepts, no run of the ticket still holds it, and the operator did not send it back to Unsorted or move
-        it to another repo (a take into this repo would undo that)."""
-        moved = run.reason == UNSORTED_REASON or run.reason.startswith(MOVED_REASON.partition("{")[0])
+        it to another repo (a take into this repo would undo that). Only the clean outcomes' reasons: a move or
+        unsort that failed, or was cut short, may have left the ticket labelled for this repo."""
+        moved = run.reason == UNSORTED_REASON or _MOVED.fullmatch(run.reason) is not None
         return (run.state in ENDED_STATES and not moved and run.scope in self._take_scopes
                 and TAKE_KEY.fullmatch(run.ticket_id) is not None
                 and all(other.state in ENDED_STATES

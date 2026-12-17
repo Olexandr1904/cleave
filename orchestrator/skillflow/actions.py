@@ -40,7 +40,10 @@ _TAKES = {"approve": PARKED_STATES, "text": REPLY_STATES, "drop": DROPPABLE_STAT
 # Literal N_() arguments: the catalogue's test finds msgids only as literals.
 _LABELS = {"approve": N_("Approve"), "drop": N_("Drop"), "text": N_("Reply"), "close": N_("Close"),
            "unsort": N_("Back to Unsorted"), "move": N_("Move")}
-# The reasons of a run unsort or move dropped: its ticket left its repo by the operator's choice.
+# The reasons of a run unsort or move dropped: the claim's while the ticket's writes are under way (left as they are
+# by a press cut short), then the outcome's. Only the two clean ones say the ticket left its repo for good.
+UNSORTING_REASON = "returning to unsorted by the operator"
+MOVING_REASON = "moving to {repo} by the operator"
 UNSORTED_REASON = "back to unsorted by the operator"
 MOVED_REASON = "moved to {repo} by the operator"
 
@@ -162,6 +165,9 @@ class SkillActions:
         try:
             if what in ("unsort", "move"):
                 code, values = await self._moved(run, what, target)
+                # The claim's reason named no outcome: the run's now says how the ticket's writes ended.
+                taken = self._store.claim(run.id, ("dropped",), self._now().isoformat(), "dropped",
+                                          reason=_outcome_reason(code, values)) or taken
         finally:
             # The run is dropped whatever the ticket's writes did: its message loses its buttons all the same.
             self._wake()
@@ -254,9 +260,9 @@ def _move(run: SkillRun, what: str, text: str, target: str) -> tuple[str, dict, 
     """The run's new state, the changes that go with it, and the outcome's code and values, for `what` on the run
     in its state. Unsort's and move's code and values are take's, from the ticket's moves."""
     if what == "unsort":
-        return "dropped", {"reason": UNSORTED_REASON}, "", {}
+        return "dropped", {"reason": UNSORTING_REASON}, "", {}
     if what == "move":
-        return "dropped", {"reason": MOVED_REASON.format(repo=target)}, "", {}
+        return "dropped", {"reason": MOVING_REASON.format(repo=target)}, "", {}
     if what in ("drop", "close"):
         name = "dropped" if what == "drop" else "closed"
         changes = {"reason": f"{name} by the operator"}
@@ -292,6 +298,17 @@ def _moved(what: str, result: MoveResult, target: str) -> tuple[str, dict[str, s
         return "moved", {"repo": target, "problems": problems}
     code = "move_fell_back" if result.fell_back else "move_not_done"
     return code, {"repo": target, "reason": result.reason, "problems": problems}
+
+
+def _outcome_reason(code: str, values: dict[str, str]) -> str:
+    """The dropped run's reason by how unsort's or move's writes ended."""
+    if code == "unsorted":
+        return f"{UNSORTED_REASON}; not all done" if values["problems"] else UNSORTED_REASON
+    if code == "moved":
+        return MOVED_REASON.format(repo=values["repo"])
+    if code == "move_fell_back":
+        return f"move to {values['repo']} failed; back to unsorted"
+    return f"move to {values['repo']} not done"
 
 
 def _not_done(text: str, values: dict[str, str]) -> str:

@@ -197,6 +197,16 @@ def test_no_take_again_for_a_ticket_sent_back_to_unsorted_or_moved(board, store,
         "take"]
 
 
+@pytest.mark.parametrize("reason", [
+    "returning to unsorted by the operator", "moving to parent by the operator",   # a take cut while it wrote
+    "back to unsorted by the operator; not all done", "move to parent failed; back to unsorted",
+    "move to parent not done",
+])
+def test_take_again_after_an_unsort_or_move_that_did_not_end_clean(board, store, reason):
+    """The ticket may still be labelled for this repo, or its writes were cut: Take again is the way back."""
+    assert board.card(run_in(store, "dropped", reason=reason).id)["offers"] == ["take"]
+
+
 def test_take_again_only_for_a_key_the_take_accepts(board, store):
     jira = run_in(store, "dropped", ticket="ACME-1")
     assert board.card(jira.id)["offers"] == ["take"]

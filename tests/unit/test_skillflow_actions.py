@@ -494,6 +494,36 @@ async def test_move_says_how_it_ended(actions, store, moves, result, code, value
     assert (out.done, out.code, out.values) == (True, code, values) and store.run(run.id).state == "dropped"
 
 
+@pytest.mark.parametrize("what, result, reason", [
+    ("unsort", MoveResult(False, (), "To Do", False, ""), "back to unsorted by the operator"),
+    ("unsort", MoveResult(False, ("label not removed: RuntimeError",), "", False, ""),
+     "back to unsorted by the operator; not all done"),
+    ("move", MoveResult(True, (), "", False, ""), "moved to parent by the operator"),
+    ("move", MoveResult(True, ("new run not read back: RuntimeError",), "", False, ""),
+     "moved to parent by the operator"),
+    ("move", MoveResult(False, (), "To Do", True, "paused"), "move to parent failed; back to unsorted"),
+    ("move", MoveResult(False, (), "", False, "the old label stayed; move the ticket by hand"),
+     "move to parent not done"),
+])
+async def test_the_dropped_runs_reason_says_how_the_move_ended(actions, store, moves, chat, what, result, reason):
+    seen = []
+    real = getattr(moves, what)
+
+    async def spy(run, *args):
+        # The claim's reason while the ticket's writes are under way: neutral, it names no outcome yet.
+        seen.append(store.run(run.id).reason)
+        return await real(run, *args)
+
+    setattr(moves, what, spy)
+    moves.result = result
+    run = waiting_run(store, state="stopped")
+    out = await actions.act(run.id, what, target="parent")
+    assert seen == ["returning to unsorted by the operator" if what == "unsort" else "moving to parent by the operator"]
+    got = store.run(run.id)
+    assert (got.state, got.reason) == ("dropped", reason)
+    assert out.run.reason == reason and chat.settled == [(run.id, ENGLISH)]
+
+
 async def test_unsort_says_what_was_not_done(actions, store, moves):
     moves.result = MoveResult(False, ("no tracker",), "", False, "")
     run = waiting_run(store, state="no_change", standalone=True)
