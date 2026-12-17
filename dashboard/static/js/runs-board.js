@@ -85,7 +85,7 @@ export function moveText(card, now) {
 // Drop's confirmation: it is asked before every Drop, whatever the list says the card offers. Back to Unsorted and
 // Move ask too: both end the run and write to the ticket.
 export const dropConfirm = ticket => `Drop ${ticket}? Nothing more is pushed.`;
-export const unsortConfirm = ticket => `Send ${ticket} back to Unsorted? Its repo label is removed and its earlier status restored.`;
+export const unsortConfirm = ticket => `Send ${ticket} back to Unsorted? This run ends and the ticket goes back as it was before Cleave took it.`;
 export const moveConfirm = (ticket, repo) => `Move ${ticket} to ${repo}? This run ends and a new run starts there.`;
 const CONFIRMS = { drop: dropConfirm, unsort: unsortConfirm };
 
@@ -337,9 +337,17 @@ export function staleTodo(reads, lists) {
   return [...reads].filter(([, r]) => readAt.get(r.project) !== r.read_at).map(([id]) => id);
 }
 
-// The project's hidden tickets with those unhidden since its list was read (`kept`: by card id, {project, read_at,
-// card}), after them and marked answered, so the Unhide's answer stays readable until the list is read again.
+// An entry of a To do press ({project, read_at, …}) held by the read_at of its project's list known when the answer
+// arrived ('' with no list), not the one pressed on: a read while the press waited would make its answer stale at once.
+export function asAnswered(entry, lists) {
+  return { ...entry, read_at: lists.find(p => p.project === entry.project)?.read_at ?? '' };
+}
+
+// The project's hidden tickets (`hidden`: absent in an older answer) with those unhidden since its list was read
+// (`kept`: by card id, {project, read_at, card}), after them and marked answered, so the Unhide's answer stays readable
+// until the list is read again.
 export function hiddenWithAnswered(project, readAt, hidden, kept) {
+  hidden = hidden || [];
   const listed = new Set(hidden.map(h => h.key));
   const extra = [...kept.values()]
     .filter(k => k.project === project && k.read_at === readAt && !listed.has(k.card.key))

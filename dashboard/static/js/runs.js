@@ -13,7 +13,8 @@ import { renderSwitchPanel } from './switches.js';
 import { inNode, nodeKey, nodeTitle } from './tree.js';
 import { scopedIn, todoIn, todoPick } from './tree-view.js';
 import {
-  COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, hiddenHtml, hiddenWithAnswered, moveConfirm,
+  COLUMNS, asAnswered, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, hiddenHtml, hiddenWithAnswered,
+  moveConfirm,
   nextDraft, panelHtml, replyVersion, resultLineHtml, staleTodo, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine,
   todoWithAnswered, unsortConfirm,
 } from './runs-board.js';
@@ -136,7 +137,7 @@ function todoHtml(lists, now) {
     return `${several ? `<h4 class="runs-todo-project">${esc(nodeTitle(tree, { org: p.project, repo: null }))}</h4>` : ''}${
       line ? `<div class="reviews-col-empty runs-todo-read">${esc(line)}</div>` : ''}${
       cardsHtml || '<div class="reviews-col-empty">Nothing assigned to you</div>'}${
-      hiddenHtml(p.project, hiddenWithAnswered(p.project, p.read_at, p.hidden, hiddenAnswered), hiddenOpen.has(p.project),
+      hiddenHtml(p.project, hiddenWithAnswered(p.project, p.read_at, p.hidden || [], hiddenAnswered), hiddenOpen.has(p.project),
         results)}`;
   }).join('');
 }
@@ -277,11 +278,15 @@ function start(view, id) {
 }
 
 // The press on `id` answered: its result on the card (the first line) and in the panel (all of it); then the board
-// reloads. A Tickets view showing now is repainted, a new one too if the operator left and came back meanwhile.
+// reloads. A Tickets view showing now is repainted, a new one too if the operator left and came back meanwhile. A To
+// do press is held from now by the list known now (asAnswered).
 async function finish(id, shown) {
   running.delete(id);
   refusedBusy.delete(id);
   results.set(id, shown);
+  for (const kept of [todoReads, todoAnswered, hiddenAnswered]) {
+    if (kept.has(id)) kept.set(id, asAnswered(kept.get(id), todo));
+  }
   const view = document.getElementById('content')?.querySelector('.runs-view');
   if (!view) return;
   paintNow(view, id);

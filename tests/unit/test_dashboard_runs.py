@@ -464,7 +464,7 @@ def test_hide_and_unhide_routes(events, board, actions, caplog):
     with caplog.at_level(logging.INFO, logger="dashboard.runs_api"):
         assert client.post("/api/runs/hide", json=body).json() == {"state": "done", "text": "Hidden."}
         assert client.post("/api/runs/hide", json={"project": "acme", "key": "ACME-2"}).json() == {
-            "state": "refused", "text": "Not in the To do list of acme."}
+            "state": "refused", "text": "Not in the Unsorted list of acme."}
         assert client.post("/api/runs/unhide", json=body).json() == {
             "state": "done", "text": "Back in Unsorted after the next read."}
         assert client.post("/api/runs/unhide", json={"project": "acme", "key": "ACME-2"}).json() == {

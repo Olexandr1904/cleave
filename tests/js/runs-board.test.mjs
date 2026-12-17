@@ -383,7 +383,8 @@ test('the hidden section is collapsed, counts n and has n Unhide buttons', () =>
 });
 
 test('Back to Unsorted and Move ask first, by the pressed button\'s ticket', () => {
-  assert.equal(B.unsortConfirm('ACME-12'), 'Send ACME-12 back to Unsorted? Its repo label is removed and its earlier status restored.');
+  // Worded for a label-free organization too, which has no repo label to remove.
+  assert.equal(B.unsortConfirm('ACME-12'), 'Send ACME-12 back to Unsorted? This run ends and the ticket goes back as it was before Cleave took it.');
   assert.equal(B.moveConfirm('ACME-12', 'parent'), 'Move ACME-12 to parent? This run ends and a new run starts there.');
   const c = card({ ticket_id: 'ACME-12', offers: ['unsort', 'move'], targets: ['parent'] });
   assert.equal(B.buttonsOf(c).find(b => b.action === 'unsort').confirm, B.unsortConfirm('ACME-12'));
@@ -414,4 +415,18 @@ test('an unhidden ticket stays in Hidden with its answer, without Unhide, until 
   assert.match(html, /<summary>Hidden \(1\)<\/summary>/);
   assert.deepEqual(B.hiddenWithAnswered('acme', '2026-12-05T12:00:00Z', hidden, kept).map(h => h.key), ['ACME-2']);
   assert.deepEqual(B.hiddenWithAnswered('beta', READ, [], kept), []);
+});
+
+test('a todo project without hidden tickets in its answer has none', () => {
+  assert.deepEqual(B.hiddenWithAnswered('acme', READ, undefined, new Map()), []);
+  assert.equal(B.hiddenHtml('acme', B.hiddenWithAnswered('acme', READ, undefined, new Map()), false, new Map()), '');
+});
+
+test('a todo press is held by the list known when its answer arrives, not the one it was pressed on', () => {
+  // A read while the press waited would otherwise make its answer stale at once.
+  const lists = [{ project: 'acme', read_at: '2026-12-05T12:00:00Z', cards: [] }];
+  const entry = { project: 'acme', read_at: READ, card: { key: 'ACME-3' } };
+  assert.deepEqual(B.asAnswered(entry, lists), { project: 'acme', read_at: '2026-12-05T12:00:00Z', card: { key: 'ACME-3' } });
+  assert.deepEqual(B.staleTodo(new Map([['todo:acme:ACME-3', B.asAnswered(entry, lists)]]), lists), []);
+  assert.equal(B.asAnswered(entry, []).read_at, '');
 });

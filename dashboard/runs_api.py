@@ -132,7 +132,7 @@ def build_run_routes(board: Any, actions: Any,
             return JSONResponse({"error": "needs the project and the ticket's key (as ACME-1)"}, status_code=400)
         if hide:
             done = assigned.hide(project, key, utcnow().isoformat())
-            text = "Hidden." if done else f"Not in the To do list of {project}."
+            text = "Hidden." if done else f"Not in the Unsorted list of {project}."
         else:
             done = assigned.unhide(project, key)
             text = "Back in Unsorted after the next read." if done else "Not hidden."
