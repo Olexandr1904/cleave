@@ -17,14 +17,17 @@ from integrations.llm.llm_interface import LLMResponse
 from orchestrator.skillflow import publish as publish_module
 from orchestrator.skillflow import runner as runner_module
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, hook_command
+from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.checkout import CheckoutError
-from orchestrator.skillflow.messages import parked_buttons
+from orchestrator.skillflow.messages import run_buttons
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX
 from orchestrator.skillflow.replies import SkillReplies
 from orchestrator.skillflow.runner import LOGIN_BACKOFF
+from tests.unit.test_skillflow_actions import FakeMoves
 from tests.unit.skillflow_rig import CHAT_ID, NOW, PR_URL, T0, TOKEN, Rig
 
 IN_TWO_HOURS = T0 + timedelta(hours=2)
+PARKED = ("approve", "drop")     # what a parked run with no moves offers
 RESULT = "ACME-1 | no app fix | needs user: no"
 TOO_LARGE = "ACME-1 | stopped: too-large | tested: partial | review: - | needs user: yes\nThe approved part is ready."
 TIMEOUT = RuntimeError("Claude Code CLI timed out after 14400s")
@@ -305,7 +308,7 @@ async def test_only_a_parked_message_carries_the_buttons(tmp_path, monkeypatch, 
     if setup:
         setup(rig, monkeypatch)
     run = await rig.go()
-    assert rig.notifier.sent[-1].buttons == (parked_buttons(run.id) if buttons else None)
+    assert rig.notifier.sent[-1].buttons == (run_buttons(run, PARKED, []) if buttons else None)
 
 async def test_a_result_note_goes_out_once_and_the_run_goes_on_to_publish(tmp_path, monkeypatch):
     rig = Rig(tmp_path, texts=["ACME-1 | fixed | needs user: yes\nCheck the copy on the login screen."])
@@ -411,7 +414,7 @@ async def test_a_worktree_that_cannot_be_read_stops_the_run_and_approve_tries_ag
     run = await rig.go()
     assert (run.state, run.reason) == ("stopped", "worktree state not read: git status failed: fatal: not a git "
                                                   "repository")
-    assert rig.notifier.sent[-1].buttons == parked_buttons(run.id)
+    assert rig.notifier.sent[-1].buttons == run_buttons(run, PARKED, [])
     rig.checkout.change_error = None
     rig.store.claim(run.id, ("stopped",), NOW, "queued", approved=True)
     run = await rig.go()
@@ -924,7 +927,7 @@ async def test_a_waiting_runs_message_is_adopted_with_its_buttons(tmp_path):
     row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
     assert (row.owner, row.message_ids) == (f"run:{run.id}", [sent.message_id])
     assert row.parts == [sent.text]
-    assert row.buttons == parked_buttons(run.id)
+    assert row.buttons == run_buttons(run, PARKED, [])
 
 async def test_the_result_note_is_not_adopted_and_the_pr_message_is(tmp_path):
     result = "ACME-1 | fixed | needs user: yes\nCheck the copy on the login screen."
@@ -974,7 +977,7 @@ async def test_a_message_in_three_parts_is_adopted_once_after_the_third(tmp_path
     assert adopted == [[500, 501, 502]]
     row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
     assert row.message_ids == [500, 501, 502] and row.parts == [m.text for m in rig.notifier.sent]
-    assert row.buttons == parked_buttons(run.id)
+    assert row.buttons == run_buttons(run, PARKED, [])
 
 async def test_a_deferred_line_leaves_the_approved_question_live_with_its_drop(tmp_path):
     limit = QuotaExhaustedError("limit", retry_at=None)
@@ -1530,3 +1533,39 @@ async def test_with_the_switch_on_the_host_identity_is_never_read(tmp_path, monk
     assert run.state == "no_change" and (env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_EMAIL"]) == (
         "Cleave Bot", "cleave@pipeline.local")
     assert not {"attribution", "includeCoAuthoredBy"} & _settings(rig.llm.calls[0]).keys()
+
+# --- Back to Unsorted and Move ---
+
+def _with_moves(rig):
+    """The rig's runner with the actions main sets on it, over moves that offer the repo parent."""
+    rig.runner.set_actions(SkillActions(rig.store, rig.chat, rig.runner.wake, moves=FakeMoves()))
+
+async def test_no_change_message_has_buttons(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, texts=[RESULT])
+    _with_moves(rig)
+    queued = []
+    real = rig.runner._flush
+
+    async def flush(run):        # the park's entry as it is saved, before it goes out
+        queued.extend(entry["buttons"] for entry in rig.store.run(run.id).outbox)
+        await real(run)
+
+    monkeypatch.setattr(rig.runner, "_flush", flush)
+    run = await rig.go()
+    sent = rig.notifier.sent[-1]
+    assert run.state == "no_change" and queued == [True]
+    assert [(b.label, b.action) for b in sent.buttons] == [("Back to Unsorted", f"sk_un:{run.id}"),
+                                                           ("Move → parent", f"sk_mv:{run.id}:0")]
+    assert run.ask_message_ids == [sent.message_id]
+
+async def test_a_stop_offers_approve_drop_unsort_and_move(tmp_path):
+    rig = Rig(tmp_path, texts=["ACME-1 | stopped: low-confidence | needs user: no"])
+    _with_moves(rig)
+    await rig.go()
+    assert [b.label for b in rig.notifier.sent[-1].buttons] == ["Approve", "Drop", "Back to Unsorted",
+                                                                "Move → parent"]
+
+async def test_without_actions_no_change_has_no_buttons(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT])
+    run = await rig.go()
+    assert run.state == "no_change" and rig.notifier.sent[-1].buttons is None and run.ask_message_ids == []

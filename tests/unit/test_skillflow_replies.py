@@ -14,12 +14,15 @@ from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.chat import SkillChat, run_subject
 from orchestrator.skillflow.messages import (
-    cleave_stop_message, interrupted_message, no_change_message, parked_buttons, stop_message, waiting_message,
+    cleave_stop_message, interrupted_message, no_change_message, run_buttons, stop_message, waiting_message,
 )
+from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.replies import OK_WORDS, SkillReplies
 from orchestrator.skillflow.store import SkillStore
 from tests.unit.live_rig import live_rig
+from tests.unit.test_skillflow_actions import FakeMoves
 
+PARKED = ("approve", "drop")     # what a parked run with no moves offers
 T0 = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
 NOW = T0.isoformat()
 CHAT = "-100"
@@ -52,12 +55,14 @@ class Rig:
     """The real SkillReplies, store and chat over a fake notifier, at `now`. `answers` are the texts sent through
     SkillChat.answer (the replies), `woken` the calls of wake."""
 
-    def __init__(self, tmp_path, language_of=None):
+    def __init__(self, tmp_path, language_of=None, moves=None):
         self.store = SkillStore(connect(tmp_path / "reviewer.db"))
         self.notifier = FakeNotifier()
         self.chat = SkillChat(self.notifier, self.store, now=lambda: T0)
         self.now, self.woken, self.message_id, self._next_id = T0, 0, 0, 100
         extra = {} if language_of is None else {"language_of": language_of}
+        if moves is not None:   # the ticket's moves: without them Back to Unsorted and Move are refused
+            extra["actions"] = SkillActions(self.store, self.chat, self._wake, lambda: self.now, moves=moves)
         self.replies = SkillReplies(self.store, self.chat, self._wake, now=lambda: self.now, **extra)
 
     def _wake(self):
@@ -344,7 +349,7 @@ OFFERS = [
 async def test_every_action_a_message_offers_is_accepted(rig, state, build, buttons, offered, refused):
     for kind in (*offered, *refused):
         run = rig.parked(state)            # each on a fresh run; its earlier message's buttons are rig.message_id's
-        ids = await rig.chat.send(run, build(run), parked_buttons(run.id) if buttons else None)
+        ids = await rig.chat.send(run, build(run), run_buttons(run, PARKED, []) if buttons else None)
         if buttons:
             rig.store.drop_sent(run.id, 0, NOW, ask_message_ids=ids)
         message = rig.notifier.sent[-1]
@@ -354,7 +359,7 @@ async def test_every_action_a_message_offers_is_accepted(rig, state, build, butt
             # The message's own button, else (no_change has none) the earlier message's; its data split as the
             # Telegram adapter splits it.
             tapped = message.message_id if message.buttons else rig.message_id
-            [button] = [b for b in message.buttons or parked_buttons(run.id) if b.label.lower() == kind]
+            [button] = [b for b in message.buttons or run_buttons(run, PARKED, []) if b.label.lower() == kind]
             action, run_id = button.action.split(":", 1)
             await rig.replies.handle_callback(action, run_id, CHAT, tapped)
         got = rig.store.run(run.id)
@@ -495,7 +500,7 @@ async def test_ok_on_any_part_of_the_newest_message_with_buttons_approves(rig):
     """The operator often replies to the first part of a long question."""
     run = rig.parked("waiting")
     older = rig.message_id
-    ids = await rig.chat.send(run, "step\n" * 3000, parked_buttons(run.id))
+    ids = await rig.chat.send(run, "step\n" * 3000, run_buttons(run, PARKED, []))
     rig.store.drop_sent(run.id, 0, NOW, ask_message_ids=ids)      # as the runner's flush records it
     assert len(ids) == 4
     await rig.replies.handle_reply(CHAT, older, "ok")
@@ -509,7 +514,7 @@ async def test_ok_on_any_part_of_the_newest_message_with_buttons_approves(rig):
                          ids=["drop", "approve"])
 async def test_a_tap_on_any_part_of_the_newest_message_with_buttons_counts(rig, act, taken):
     run = rig.parked("stopped")
-    ids = await rig.chat.send(run, "step\n" * 3000, parked_buttons(run.id))
+    ids = await rig.chat.send(run, "step\n" * 3000, run_buttons(run, PARKED, []))
     rig.store.drop_sent(run.id, 0, NOW, ask_message_ids=ids)
     await act(rig, run, ids[1])
     assert rig.store.run(run.id).state == taken and rig.woken == 1
@@ -649,7 +654,7 @@ class LiveRig:
         self.run = self.store.run(run.id)
 
     async def ask(self):
-        await self.chat.adopt(self.run, [900], "question", parked_buttons(self.run.id))
+        await self.chat.adopt(self.run, [900], "question", run_buttons(self.run, PARKED, []))
 
     @property
     def row(self):
@@ -717,3 +722,49 @@ async def test_an_answer_about_no_run_and_an_old_comparisons_message_stay_replie
         (50, "Unknown action; nothing was done."),
     ]
     assert rig.row.log == [] and rig.tg.edits == []
+
+
+# --- Back to Unsorted and Move ---
+
+async def test_tap_unsort_takes_the_run_back_to_unsorted(tmp_path):
+    moves = FakeMoves()
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("stopped")
+    await rig.replies.handle_callback("sk_un", run.id, CHAT, rig.message_id)
+    assert moves.calls == [("unsort", run.id, "stopped")] and rig.store.run(run.id).state == "dropped"
+
+
+async def test_tap_move_index_resolves_target(tmp_path):
+    moves = FakeMoves()
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("no_change")
+    await rig.replies.handle_callback("sk_mv", f"{run.id}:0", CHAT, rig.message_id)
+    assert moves.calls == [("move", run.id, "no_change", "parent", "")]
+    assert rig.store.run(run.id).state == "dropped"
+
+
+@pytest.mark.parametrize("index", ["1", "", "x", "-1"])
+async def test_tap_move_index_out_of_range_answers_not_latest(tmp_path, index):
+    moves = FakeMoves()
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("stopped")
+    await rig.replies.handle_callback("sk_mv", f"{run.id}:{index}", CHAT, rig.message_id)
+    assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NOT_LATEST
+
+
+@pytest.mark.parametrize("action, target", [("sk_un", "{id}"), ("sk_mv", "{id}:0")])
+async def test_unsort_and_move_count_only_on_the_newest_message_that_asked(tmp_path, action, target):
+    moves = FakeMoves()
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("stopped")
+    old = rig.message_id
+    rig.shown(run.id)
+    await rig.replies.handle_callback(action, target.format(id=run.id), CHAT, old)
+    assert moves.calls == [] and rig.answers[-1] == NOT_LATEST
+
+
+async def test_unsort_without_the_moves_is_refused(rig):
+    run = rig.parked("stopped")
+    await rig.replies.handle_callback("sk_un", run.id, CHAT, rig.message_id)
+    assert rig.store.run(run.id).state == "stopped" and "cannot leave app" in rig.answers[-1]
+

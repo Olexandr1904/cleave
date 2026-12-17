@@ -22,8 +22,10 @@ from uuid import uuid4
 from config.schemas import ParallelismConfig, RepoConfig
 from config.skill_forge import clone_target
 from health.validators import host_git_identity, identity_missing
+from integrations.base.notifier import Button
 from integrations.base.tracker import TrackerInterface
 from orchestrator.reviewer.service import _where, utcnow
+from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.base_rules import BaseNotOnForge, BaseRefused, choose_base, mr_link, refusal
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, BuildSlotServer, build_tools, hook_command
 from orchestrator.skillflow.chat import SendError, SkillChat
@@ -37,11 +39,11 @@ from orchestrator.skillflow.messages import (
     failed_line,
     interrupted_message,
     no_change_message,
-    parked_buttons,
     result_note,
     review_already,
     review_held_stop,
     review_none,
+    run_buttons,
     stop_condition,
     stop_message,
     stopped_with_change,
@@ -49,7 +51,7 @@ from orchestrator.skillflow.messages import (
     worktree_left_line,
     wrote_code_message,
 )
-from orchestrator.skillflow.models import ENDED_STATES, SkillRun
+from orchestrator.skillflow.models import ENDED_STATES, PARKED_STATES, SkillRun
 from orchestrator.skillflow.planreview import is_plan_stop, plan_hash
 from orchestrator.skillflow.plugin import PLUGIN_SOURCE, assemble, plugin_dir
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX, HostFacts, first_prompt, resume_prompt
@@ -140,6 +142,7 @@ class SkillRunner(PublishSteps, ReviewSteps):
         self._limit_of = limit_of        # (project_id): how many of the project's runs may work at once
         self._build_slot = build_slot    # what serves `slot` to the sessions' builds, started and closed by main
         self._woken = asyncio.Event()
+        self._actions: SkillActions | None = None  # what a message's buttons offer: set_actions
         # The jobs at work, by run id: each its task and the run as it was taken.
         self._jobs: dict[str, tuple[asyncio.Task, SkillRun]] = {}
         # The jobs whose run has its session (taken with it, or preparing it): its session may read and run git in
@@ -329,8 +332,8 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 logger.warning("Skill run %s: outbox not sent: %s", run.id, type(e).__name__)
 
     async def _send_outbox(self, run: SkillRun) -> None:
-        for entry in run.outbox:
-            buttons = parked_buttons(run.id) if entry["buttons"] else None
+        for n, entry in enumerate(run.outbox):
+            buttons = self._buttons(run, run.outbox[n + 1:]) if entry["buttons"] else None
             # The parts of this entry an earlier flush got out before a later part failed: not sent again.
             earlier = entry.get("ids", [])
             text = entry["text"]
@@ -354,6 +357,21 @@ class SkillRunner(PublishSteps, ReviewSteps):
             self._store.drop_sent(run.id, 1, self._stamp(), ask_message_ids=asked, shown=shown)
             if entry.get("live", True):
                 await self._chat.adopt(run, ids, text, buttons)
+
+    def set_actions(self, actions: SkillActions) -> None:
+        """The rules of a run's actions, which its message's buttons offer: built after the runner (main)."""
+        self._actions = actions
+
+    def _buttons(self, run: SkillRun, rest: list[dict]) -> list[Button] | None:
+        """The buttons of the run's message that asks, as the run is once that message is out: `rest` still to go,
+        and the message the one that asked (its ids are not known yet). Without the actions, Approve and Drop on a
+        parked run."""
+        if self._actions is None:
+            offers, targets = ("approve", "drop") if run.state in PARKED_STATES else (), []
+        else:
+            sent = replace(run, outbox=rest, ask_message_ids=[0])
+            offers, targets = self._actions.offers(sent), self._actions.targets(sent)
+        return run_buttons(run, offers, targets) or None
 
     async def sweep_dropped(self) -> None:
         """Remove the worktree of each dropped run, and of each released open PR, not cleaned yet,
@@ -715,9 +733,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
             missing = None if worktree.is_dir() else worktree
             if review is not None:
                 self._review_relayed(run, notes, "work")
-            # No buttons: only a reply moves a run that found nothing to change.
+            # Back to Unsorted and Move: Approve has nothing to move on.
             await self._park(run, "no_change", "", lambda r: no_change_message(r, text, notes, missing,
-                                                                                review=review or ""))
+                                                                                review=review or ""), buttons=True)
             return
         if review is not None:
             # Nothing is published and no note says it will be: Approve publishes the change from the commit step,

@@ -8,6 +8,7 @@ run's state, or, where nothing can, says what Cleave does next and which message
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -49,8 +50,21 @@ def relay(text: str, key: str) -> str:
     return relayed if len(text) <= RELAY_LIMIT else f"{relayed}\n{tr(_CUT)}"
 
 
-def parked_buttons(run_id: str) -> list[Button]:
-    return [Button(tr("Approve"), f"sk_ok:{run_id}"), Button(tr("Drop"), f"sk_drop:{run_id}")]
+def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) -> list[Button]:
+    """The buttons of the run's message for what it `offers` (SkillActions.offers): Approve and Drop, Back to
+    Unsorted on a row of its own, and a Move a repo of `targets` on the row after. A Move's data names the repo by
+    its index in `targets`: Telegram's 64 bytes of data hold no repo name safely."""
+    buttons = []
+    if "approve" in offers:
+        buttons.append(Button(tr("Approve"), f"sk_ok:{run.id}"))
+    if "drop" in offers:
+        buttons.append(Button(tr("Drop"), f"sk_drop:{run.id}"))
+    if "unsort" in offers:
+        buttons.append(Button(tr("Back to Unsorted"), f"sk_un:{run.id}", row=1))
+    if "move" in offers:
+        buttons.extend(Button(tr("Move → {repo}", repo=repo), f"sk_mv:{run.id}:{n}", row=2)
+                       for n, repo in enumerate(targets))
+    return buttons
 
 
 def review_findings(titles: list[str], answers: dict[int, Answer], report: Path) -> str:

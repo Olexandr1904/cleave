@@ -195,6 +195,12 @@ class SkillActions:
             return refusal
         return await self.take(run, what, text, target)
 
+    def refusal(self, run: SkillRun, what: str, target: str = "") -> Outcome | None:
+        """Why the run as read does not take `what` pressed on one of its messages (`target`: move's repo), or None
+        when it does: check(), and unsort's and move's own refusals. An Approve with no asking message out is the
+        caller's to answer, by the message pressed. No await: see take."""
+        return self.check(run, what) if what == "approve" else self._refusal(run, what, target)
+
     def offers(self, run: SkillRun) -> tuple[str, ...]:
         """The actions, of ACTIONS, that act would not refuse on the run as read: move with one of its targets."""
         return tuple(what for what in ACTIONS if self._refusal(run, what, offering=True) is None)

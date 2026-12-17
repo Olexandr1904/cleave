@@ -125,6 +125,7 @@ TEXTS: dict[str, str] = {
     "Continuing from the {phase} step.": "Продовжую з кроку {phase}.",
     "Back to Unsorted": "Назад у Unsorted",
     "Move": "Перенести",
+    "Move → {repo}": "Перенести → {repo}",
     "Back in Unsorted.": "Знову в Unsorted.",
     "Moved to {repo}; a new run is queued.": "Перенесено в {repo}; новий запуск у черзі.",
     "Not moved to {repo}: {reason}. The ticket is back in Unsorted.":

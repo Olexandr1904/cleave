@@ -1126,6 +1126,8 @@ def main(argv: list[str] | None = None) -> int:
         skill_actions = SkillActions(
             skill_store, skill_chat, skill_runner.wake, language_of=_scope_language,
         )
+        # What a run's message's buttons offer: the runner is built before the actions.
+        skill_runner.set_actions(skill_actions)
         skill_replies = SkillReplies(
             skill_store, skill_chat, skill_runner.wake, actions=skill_actions,
             # An answer about no known run is in the chat's language.

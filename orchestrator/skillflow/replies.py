@@ -1,8 +1,9 @@
-"""SkillReplies: a reply to a skill run's message, or a tap on its Approve / Drop buttons, made one compare-and-set on
-the run.
+"""SkillReplies: a reply to a skill run's message, or a tap on its Approve / Drop / Back to Unsorted / Move buttons,
+made one compare-and-set on the run.
 
-Approve (the button, or a reply that is an OK word) and Drop count only on the run's newest message that went out with
-buttons, and not while a newer one waits in its outbox: an approval binds to what was shown. Any other reply is new
+Approve (the button, or a reply that is an OK word), Drop, Back to Unsorted and Move count only on the run's newest
+message that went out with buttons, and not while a newer one waits in its outbox: an approval binds to what was
+shown. A Move names its repo by its index in the run's targets as they are at the tap. Any other reply is new
 information for the session, taken on any message of the run. Inside a plan review neither reaches the session: its
 stop before code has not reached the operator yet. The runner alone saves run objects and sends outboxes: a
 change here is one SkillStore.claim, so a second tap finds nothing to take, and every answer is one SkillChat.answer,
@@ -34,7 +35,7 @@ OK_WORDS = frozenset({"ok", "okay", "yes", "go", "approve", "ок", "окей", 
 # TelegramAdapter.start_polling() keeps pending updates: a reply older than this (one sent while the daemon was down,
 # say) changes nothing.
 _REPLY_MAX_AGE = timedelta(minutes=15)
-_TAPS = {"sk_ok": "approve", "sk_drop": "drop"}
+_TAPS = {"sk_ok": "approve", "sk_drop": "drop", "sk_un": "unsort", "sk_mv": "move"}
 _NOT_KNOWN = N_("This skill run is not known; nothing was done.")
 _UNREADABLE = N_("This skill run cannot be read; nothing was done.")
 _NOT_LATEST = N_("That is not this run's latest message; nothing was done. Use the newest one.")
@@ -93,11 +94,13 @@ class SkillReplies:
             await self._internal_error(chat_id, message_id, e)
 
     async def handle_callback(self, action: str, target: str, chat_id: str, message_id: int) -> None:
-        """A tap on Approve (sk_ok) or Drop (sk_drop) of a run's message `message_id`; `target` is the run's id. A tap
-        carries no date of its own: no age rule. Never raises (cancellation aside)."""
+        """A tap on Approve (sk_ok), Drop (sk_drop), Back to Unsorted (sk_un) or Move (sk_mv) of a run's message
+        `message_id`; `target` is the run's id, for Move "<run id>:<index into the run's targets>". A tap carries no
+        date of its own: no age rule. Never raises (cancellation aside)."""
         try:
             what = _TAPS.get(action)
-            run = None if what is None else self._store.run(target)
+            run_id, _, index = target.partition(":") if what == "move" else (target, "", "")
+            run = None if what is None else self._store.run(run_id)
             with telegram_language(self._language_of("" if run is None else run.scope, chat_id)):
                 if what is None:
                     logger.warning("Skill-run button %r not known: nothing was done", action)
@@ -105,7 +108,7 @@ class SkillReplies:
                 elif run is None:
                     await self._chat.answer(None, chat_id, message_id, tr(_NOT_KNOWN))
                 else:
-                    await self._act(run, what, chat_id, message_id)
+                    await self._act(run, what, chat_id, message_id, index=index)
         except Exception as e:
             await self._internal_error(chat_id, message_id, e)
 
@@ -114,19 +117,27 @@ class SkillReplies:
         module's own, so a reply to it is the skill flow's too. Never raises."""
         await self._chat.answer(None, chat_id, reply_to, text)
 
-    async def _act(self, run: SkillRun, what: str, chat_id: str, message_id: int, text: str = "") -> None:
-        """`what` (approve, text or drop) on the run as read, or the answer why nothing is done; in the current
-        language, the run's."""
+    async def _act(self, run: SkillRun, what: str, chat_id: str, message_id: int, text: str = "",
+                   index: str = "") -> None:
+        """`what` (approve, text, drop, unsort or move) on the run as read, or the answer why nothing is done; in the
+        current language, the run's. `index`: move's, into the run's targets."""
         # Correct only because no await falls between this read and the layer's claim: the daemon's one event loop
         # runs no tap or keeper cycle in between. Keep it that way, or the verdict can be claimed meanwhile.
-        refusal = self._actions.check(run, what)
+        target = ""
+        if what == "move":
+            targets = self._actions.targets(run)
+            if not index.isdigit() or int(index) >= len(targets):   # the targets changed since the message
+                await self._answer(run, chat_id, message_id, tr(_NOT_LATEST))
+                return
+            target = targets[int(index)]
+        refusal = self._actions.refusal(run, what, target)
         if refusal is not None:
             await self._answer(run, chat_id, message_id, outcome_text(refusal))
             return
         if what != "text" and message_id not in run.ask_message_ids:
             await self._answer(run, chat_id, message_id, tr(_NOT_LATEST))
             return
-        outcome = await self._actions.take(run, what, text)
+        outcome = await self._actions.take(run, what, text, target)
         await self._answer(outcome.run or run, chat_id, message_id, outcome_text(outcome))
 
     async def _answer(self, target: SkillRun, chat_id: str, message_id: int, text: str) -> None:

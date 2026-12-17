@@ -242,6 +242,9 @@ class FakeRunner:
     def wake(self) -> None:
         pass
 
+    def set_actions(self, actions) -> None:
+        self.actions = actions
+
     async def start(self):
         self.started += 1
 
@@ -465,6 +468,7 @@ def test_main_wires_the_skill_flow(tmp_path, monkeypatch, capsys):
     assert isinstance(actions, SkillActions)
     assert actions._store is store and actions._chat is chat and actions._wake == runner.wake
     assert actions._language_of("acme/app") == "uk"
+    assert runner.actions is actions      # the runner's buttons offer what the replies take
     SkillReplies(*replies.args, **replies.kwargs)
     # The runner recovered at once, looped once the first credential round was done and stopped by its event; the
     # label scan and the To do column's poll run beside it for the served repo.
