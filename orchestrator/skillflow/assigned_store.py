@@ -69,9 +69,10 @@ class AssignedStore:
         return None if found is None else AssignedRead(*found)
 
     def forget(self, project: str) -> None:
-        """The project has no To do column any more: its list and its read go."""
+        """The project has no To do column any more: its list, its hidden tickets and its read go."""
         with self._lock:
             self._conn.execute("DELETE FROM assigned_tickets WHERE project = ?", (project,))
+            self._conn.execute("DELETE FROM hidden_tickets WHERE project = ?", (project,))
             self._conn.execute("DELETE FROM assigned_reads WHERE project = ?", (project,))
 
     def projects(self) -> list[str]:
@@ -125,6 +126,14 @@ class AssignedStore:
             found = self._conn.execute(
                 "DELETE FROM hidden_tickets WHERE project = ? AND key = ? RETURNING key", (project, key)).fetchone()
         return found is not None
+
+    def prune_hidden(self, project: str, keep: set[str]) -> None:
+        """Forget the project's hidden tickets not in `keep`, the keys its tracker still lists: one done, reassigned
+        or out of To Do would never come back to unhide."""
+        with self._lock:
+            gone = [(project, key) for (key,) in self._conn.execute(
+                "SELECT key FROM hidden_tickets WHERE project = ?", (project,)).fetchall() if key not in keep]
+            self._conn.executemany("DELETE FROM hidden_tickets WHERE project = ? AND key = ?", gone)
 
     def hidden(self, project: str) -> list[AssignedTicket]:
         rows = self._conn.execute(

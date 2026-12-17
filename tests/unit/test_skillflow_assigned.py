@@ -446,3 +446,22 @@ async def test_poll_skips_hidden_keys(rig, acme):
     assert rig.store.hide("acme", "ACME-1", NOW.isoformat())
     await rig.poll().cycle()
     assert list(listed(rig)) == ["ACME-2"]
+
+
+async def test_poll_forgets_hidden_keys_the_tracker_no_longer_lists(rig, acme):
+    """A hidden ticket done, reassigned or moved out of To Do is gone from Hidden at the next read."""
+    acme.tickets = [ticket("ACME-1"), ticket("ACME-2")]
+    await rig.poll().cycle()
+    assert rig.store.hide("acme", "ACME-1", NOW.isoformat()) and rig.store.hide("acme", "ACME-2", NOW.isoformat())
+    acme.tickets = [ticket("ACME-2")]
+    await rig.poll().cycle()
+    assert rig.store.hidden_keys("acme") == {"ACME-2"} and listed(rig) == {}
+
+
+async def test_a_failed_read_keeps_the_hidden_keys(rig, acme):
+    acme.tickets = [ticket("ACME-1")]
+    await rig.poll().cycle()
+    assert rig.store.hide("acme", "ACME-1", NOW.isoformat())
+    acme.error = RuntimeError("down")
+    await rig.poll().cycle()
+    assert rig.store.hidden_keys("acme") == {"ACME-1"}

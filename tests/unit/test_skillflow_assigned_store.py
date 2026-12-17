@@ -112,3 +112,23 @@ def test_hidden_is_ordered_by_hidden_at_and_per_project(store):
     store.hide("acme", "ACME-1", T1)
     assert [t.key for t in store.hidden("acme")] == ["ACME-2", "ACME-1"]
     assert store.hidden("other") == []
+
+
+def test_prune_hidden_keeps_only_the_given_keys_of_the_project(store):
+    store.replace("acme", [_ticket("ACME-1"), _ticket("ACME-2")], T0)
+    store.replace("other", [_ticket("ACME-1")], T0)
+    for project, key in (("acme", "ACME-1"), ("acme", "ACME-2"), ("other", "ACME-1")):
+        store.hide(project, key, T1)
+    store.prune_hidden("acme", {"ACME-2", "ACME-9"})
+    assert store.hidden_keys("acme") == {"ACME-2"} and store.hidden_keys("other") == {"ACME-1"}
+    store.prune_hidden("acme", set())
+    assert store.hidden_keys("acme") == set()
+
+
+def test_forget_drops_the_projects_hidden_tickets(store):
+    store.replace("acme", [_ticket("ACME-1")], T0)
+    store.replace("other", [_ticket("ACME-1")], T0)
+    store.hide("acme", "ACME-1", T1)
+    store.hide("other", "ACME-1", T1)
+    store.forget("acme")
+    assert store.hidden("acme") == [] and store.hidden_keys("other") == {"ACME-1"}
