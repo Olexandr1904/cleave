@@ -575,6 +575,16 @@ class TestJiraAssigned:
         with pytest.raises(httpx.HTTPStatusError):
             await adapter.add_labels("TEST-1", ["ai-ready"])
 
+    @respx.mock
+    async def test_remove_labels_sends_remove_update(self, adapter):
+        route = respx.put("https://test.atlassian.net/rest/api/3/issue/ACME-1").mock(
+            return_value=httpx.Response(204))
+        await adapter.remove_labels("ACME-1", ["app"])
+        request = route.calls[0].request
+        assert request.method == "PUT"
+        assert request.url.path.endswith("/issue/ACME-1")
+        assert json.loads(request.content) == {"update": {"labels": [{"remove": "app"}]}}
+
 
 async def test_the_base_tracker_lists_nothing_and_labels_nothing():
     from integrations.base.tracker import TrackerInterface
@@ -592,6 +602,8 @@ async def test_the_base_tracker_lists_nothing_and_labels_nothing():
     assert await Bare().list_assigned_todo() is None
     with pytest.raises(NotImplementedError):
         await Bare().add_labels("ACME-1", ["x"])
+    with pytest.raises(NotImplementedError):
+        await Bare().remove_labels("ACME-1", ["x"])
 
 
 @respx.mock

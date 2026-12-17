@@ -186,6 +186,10 @@ class JiraAdapter(TrackerInterface):
         await self._request("PUT", f"/issue/{ticket_id}",
                             json={"update": {"labels": [{"add": label} for label in labels]}})
 
+    async def remove_labels(self, ticket_id: str, labels: list[str]) -> None:
+        await self._request("PUT", f"/issue/{ticket_id}",
+                            json={"update": {"labels": [{"remove": label} for label in labels]}})
+
     async def _search(self, jql: str) -> list[TicketData]:
         """Every page of the JQL's issues, as tickets."""
         body: dict[str, Any] = {
