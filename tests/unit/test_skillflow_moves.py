@@ -118,6 +118,14 @@ def test_targets_exclude_own_paused_and_unserved(rig):
     assert rig.moves().targets(rig.run(scope="solo/app")) == []
 
 
+def test_knows_a_run_whose_repo_is_still_its_projects(rig):
+    rig.add("acme", repo("app"), repo("parent"))
+    moves = rig.moves()
+    assert moves.knows(rig.run())
+    assert not moves.knows(rig.run(scope="acme/gone"))
+    assert not moves.knows(rig.run(scope="initech/app"))
+
+
 async def test_unsort_labelled_removes_repo_label_comments_restores_status(rig):
     rig.add("acme", repo("app"), repo("parent"))
     result = await rig.moves().unsort(rig.run(facts={"status": "Open"}, outcome="no app fix"))

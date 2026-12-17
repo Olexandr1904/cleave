@@ -123,6 +123,19 @@ TEXTS: dict[str, str] = {
         " кодом, коли воно прийде.",
     "Approved — the session goes on.": "Схвалено — сесія продовжується.",
     "Continuing from the {phase} step.": "Продовжую з кроку {phase}.",
+    "Back to Unsorted": "Назад у Unsorted",
+    "Move": "Перенести",
+    "Back in Unsorted.": "Знову в Unsorted.",
+    "Moved to {repo}; a new run is queued.": "Перенесено в {repo}; новий запуск у черзі.",
+    "Not moved to {repo}: {reason}. The ticket is back in Unsorted.":
+        "Не перенесено в {repo}: {reason}. Тікет знову в Unsorted.",
+    "Not moved to {repo}: {reason}.": "Не перенесено в {repo}: {reason}.",
+    "Not done: {problems}.": "Не зроблено: {problems}.",
+    "{repo} cannot take this ticket now; nothing was done.": "{repo} зараз не може взяти цей тікет; нічого не зроблено.",
+    "This run pushed {branch}; use Drop instead; nothing was done.":
+        "Цей запуск запушив {branch}; скористайтеся «Скасувати»; нічого не зроблено.",
+    "This ticket cannot leave {repo} from here; nothing was done.":
+        "Цей тікет не можна забрати з {repo} звідси; нічого не зроблено.",
     "The run is finished ({state}); nothing was done.": "Запуск завершено ({state}); нічого не зроблено.",
     "The run is working ({state}); nothing was done. Reply again when it stops.":
         "Запуск працює ({state}); нічого не зроблено. Відповідайте знову, коли він зупиниться.",

@@ -7,7 +7,8 @@ Outcome, a code with the values its text needs and never a rendered text: each c
 the language it answers in. What touches the run's Telegram message (settle's buttons, the dashboard's line) is built
 in the run's language (language_of), also when the press came from the dashboard, whose requests run in English.
 
-Close ends a run that changed nothing (no_change).
+Close ends a run that changed nothing (no_change). Back to Unsorted (unsort) and Move take a parked run that never
+pushed: the claim drops it, then TicketMoves undoes the ticket's take, and Move takes the ticket into another repo.
 """
 from __future__ import annotations
 
@@ -21,20 +22,24 @@ from orchestrator.skillflow.chat import SkillChat
 from orchestrator.skillflow.models import (
     DROPPABLE_STATES,
     FINAL_STATES,
+    MOVABLE_STATES,
     PARKED_STATES,
     REPLY_STATES,
     SkillRun,
 )
+from orchestrator.skillflow.moves import MoveResult, TicketMoves
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import ENGLISH, N_, telegram_language, tr
 
 logger = logging.getLogger(__name__)
 
-ACTIONS = ("approve", "text", "drop", "close")
+ACTIONS = ("approve", "text", "drop", "close", "unsort", "move")
 # The states each action moves on.
-_TAKES = {"approve": PARKED_STATES, "text": REPLY_STATES, "drop": DROPPABLE_STATES, "close": ("no_change",)}
+_TAKES = {"approve": PARKED_STATES, "text": REPLY_STATES, "drop": DROPPABLE_STATES, "close": ("no_change",),
+          "unsort": MOVABLE_STATES, "move": MOVABLE_STATES}
 # Literal N_() arguments: the catalogue's test finds msgids only as literals.
-_LABELS = {"approve": N_("Approve"), "drop": N_("Drop"), "text": N_("Reply"), "close": N_("Close")}
+_LABELS = {"approve": N_("Approve"), "drop": N_("Drop"), "text": N_("Reply"), "close": N_("Close"),
+           "unsort": N_("Back to Unsorted"), "move": N_("Move")}
 
 
 @dataclass(frozen=True)
@@ -89,18 +94,35 @@ def outcome_text(outcome: Outcome) -> str:
         return tr("Approved — the session goes on.")
     if code == "continuing":
         return tr("Continuing from the {phase} step.", phase=values["phase"])
+    if code == "unsorted":
+        return _not_done(tr("Back in Unsorted."), values)
+    if code == "moved":
+        return _not_done(tr("Moved to {repo}; a new run is queued.", repo=values["repo"]), values)
+    if code == "move_fell_back":
+        return _not_done(tr("Not moved to {repo}: {reason}. The ticket is back in Unsorted.", repo=values["repo"],
+                            reason=values["reason"]), values)
+    if code == "move_not_done":
+        return _not_done(tr("Not moved to {repo}: {reason}.", repo=values["repo"], reason=values["reason"]), values)
+    if code == "no_target":
+        return tr("{repo} cannot take this ticket now; nothing was done.", repo=values["repo"])
+    if code == "pushed":
+        return tr("This run pushed {branch}; use Drop instead; nothing was done.", branch=values["branch"])
+    if code == "unmovable":
+        return tr("This ticket cannot leave {repo} from here; nothing was done.", repo=values["repo"])
     raise ValueError(f"unknown outcome code {code!r}")
 
 
 class SkillActions:
     def __init__(self, store: SkillStore, chat: SkillChat, wake: Callable[[], None],
                  now: Callable[[], datetime] = utcnow, *,
-                 language_of: Callable[[str], str] = lambda scope: ENGLISH) -> None:
+                 language_of: Callable[[str], str] = lambda scope: ENGLISH,
+                 moves: TicketMoves | None = None) -> None:
         self._store = store
         self._chat = chat
         self._wake = wake  # the runner's: a run queued here starts without waiting out the runner's idle wait
         self._now = now
         self._language_of = language_of  # (scope): the run's language, for what touches its Telegram message
+        self._moves = moves  # Back to Unsorted and Move: neither is taken without it
 
     def check(self, run: SkillRun, what: str) -> Outcome | None:
         """Why the run as read does not take `what`, or None when it does. No await: see take."""
@@ -109,46 +131,61 @@ class SkillActions:
         if what in ("approve", "drop") and any(entry.get("buttons") for entry in run.outbox):
             # The run's newest question or stop is still to go out, and ask_message_ids name the one before it.
             return Outcome(False, "unsent")
-        if what == "close" and any(entry.get("card", True) for entry in run.outbox):
-            # Close is pressed on what the card shows: not while a newer message of the run is still to go out.
+        if what in ("unsort", "move") and (run.pushed or run.push_branch):
+            # The branch may be on the forge: the ticket is not handed back as if nothing happened.
+            return Outcome(False, "pushed", {"branch": run.branch or run.push_branch})
+        if what in ("close", "unsort", "move") and any(entry.get("card", True) for entry in run.outbox):
+            # These are pressed on what the card shows: not while a newer message of the run is still to go out.
             return Outcome(False, "unsent")
         return None
 
-    async def take(self, run: SkillRun, what: str, text: str = "") -> Outcome:
-        """`what` on the run as read, which check() let through: the claim, the runner's wake and the settle of the
-        run's message; or, when the claim is lost, the run as it is now."""
+    async def take(self, run: SkillRun, what: str, text: str = "", target: str = "") -> Outcome:
+        """`what` on the run as read, which check() let through: the claim, for unsort and move the ticket's moves,
+        the runner's wake and the settle of the run's message; or, when the claim is lost, the run as it is now.
+        `target`: move's repo."""
         # Correct only because no await falls between the caller's read and check and the claim below: the daemon's
         # one event loop runs no tap or keeper cycle in between. Keep it that way, or the verdict can be claimed
         # meanwhile.
-        state, changes, code, values = _move(run, what, text)
+        state, changes, code, values = _move(run, what, text, target)
         # From the state read, not any of _TAKES: the changes were chosen for that state alone.
         taken = self._store.claim(run.id, (run.state,), self._now().isoformat(), state, **changes)
         if taken is None:  # another reply, a tap, a press or the runner moved it since the read
             current = self._store.run(run.id)
             return Outcome(False, "unreadable") if current is None else Outcome(False, "state",
                                                                                 {"state": current.state})
+        if what == "unsort":
+            # The run as read, not as taken: the ticket's comment is worded by the state it stopped in.
+            code, values = _moved(what, await self._moves.unsort(run), target)
+        elif what == "move":
+            code, values = _moved(what, await self._moves.move(run, target, run.shown.get("text", "")), target)
         self._wake()
         # The buttons settle leaves are labelled in the run's language, whoever pressed.
         with telegram_language(self._language_of(run.scope)):
             await self._chat.settle(taken)
         return Outcome(True, code, values, taken)
 
-    async def act(self, run_id: str, what: str, *, text: str = "", version: str | None = None) -> Outcome:
-        """`what` on the run `run_id`, held by `version` (version_of the run the press was made on) when given."""
+    async def act(self, run_id: str, what: str, *, text: str = "", version: str | None = None,
+                  target: str = "") -> Outcome:
+        """`what` on the run `run_id`, held by `version` (version_of the run the press was made on) when given;
+        `target`: move's repo."""
         # No await before take's claim: the read, the version and check are synchronous.
         run = self._store.run(run_id)
         if run is None:
             return Outcome(False, "not_known")
         if version is not None and version != version_of(run):
             return Outcome(False, "moved_on")
-        refusal = self._refusal(run, what)
+        refusal = self._refusal(run, what, target)
         if refusal is not None:
             return refusal
-        return await self.take(run, what, text)
+        return await self.take(run, what, text, target)
 
     def offers(self, run: SkillRun) -> tuple[str, ...]:
-        """The actions, of ACTIONS, that act would not refuse on the run as read."""
+        """The actions, of ACTIONS, that act would not refuse on the run as read: move with one of its targets."""
         return tuple(what for what in ACTIONS if self._refusal(run, what) is None)
+
+    def targets(self, run: SkillRun) -> list[str]:
+        """The repos move takes the run's ticket into."""
+        return [] if self._moves is None else self._moves.targets(run)
 
     async def announce(self, what: str, outcome: Outcome) -> None:
         """The line of the run's live message after a dashboard press that did something, in the run's language.
@@ -165,18 +202,30 @@ class SkillActions:
         except Exception as e:
             logger.warning("Skill run %s: the dashboard's line not sent: %s", run.id, type(e).__name__)
 
-    def _refusal(self, run: SkillRun, what: str) -> Outcome | None:
+    def _refusal(self, run: SkillRun, what: str, target: str | None = None) -> Outcome | None:
         """check(), and an Approve by the run's id on a run with no asking message out (a row of an older version):
-        Telegram cannot approve it either. Not check's: SkillReplies answers that case by the message tapped."""
+        Telegram cannot approve it either. Not check's: SkillReplies answers that case by the message tapped.
+        For unsort and move, a layer without TicketMoves or a run whose repo left its project, and for move a
+        `target` not among the targets (None: any target, as offers asks)."""
         refusal = self.check(run, what)
         if refusal is None and what == "approve" and not run.ask_message_ids:
             return Outcome(False, "unsent")
+        if refusal is None and what in ("unsort", "move") and (self._moves is None or not self._moves.knows(run)):
+            return Outcome(False, "unmovable", {"repo": run.scope.partition("/")[2]})
+        if refusal is None and what == "move":
+            targets = self._moves.targets(run)
+            if (not targets) if target is None else (target not in targets):
+                return Outcome(False, "no_target", {"repo": target or ""})
         return refusal
 
 
-def _move(run: SkillRun, what: str, text: str) -> tuple[str, dict, str, dict[str, str]]:
+def _move(run: SkillRun, what: str, text: str, target: str) -> tuple[str, dict, str, dict[str, str]]:
     """The run's new state, the changes that go with it, and the outcome's code and values, for `what` on the run
-    in its state."""
+    in its state. Unsort's and move's code and values are take's, from the ticket's moves."""
+    if what == "unsort":
+        return "dropped", {"reason": "back to unsorted by the operator"}, "", {}
+    if what == "move":
+        return "dropped", {"reason": f"moved to {target} by the operator"}, "", {}
     if what in ("drop", "close"):
         name = "dropped" if what == "drop" else "closed"
         changes = {"reason": f"{name} by the operator"}
@@ -201,6 +250,24 @@ def _move(run: SkillRun, what: str, text: str) -> tuple[str, dict, str, dict[str
         # stopped." on a stop was taken as consent to implement a plan the operator had not seen).
         return "queued", {"approved": True, "pending": ""}, "approved", {}
     return "queued", {"deferrals": 0}, "continuing", {"phase": run.phase}
+
+
+def _moved(what: str, result: MoveResult, target: str) -> tuple[str, dict[str, str]]:
+    """The outcome's code and values for what TicketMoves did; the run is dropped in every case."""
+    problems = "; ".join(result.problems)
+    if what == "unsort":
+        return "unsorted", {"problems": problems}
+    if result.taken:
+        return "moved", {"repo": target, "problems": problems}
+    code = "move_fell_back" if result.fell_back else "move_not_done"
+    return code, {"repo": target, "reason": result.reason, "problems": problems}
+
+
+def _not_done(text: str, values: dict[str, str]) -> str:
+    """`text`, and the writes that failed, when any: moves.py's English lines, inserted as they are."""
+    if not values.get("problems"):
+        return text
+    return f'{text} {tr("Not done: {problems}.", problems=values["problems"])}'
 
 
 def _skills_stop(run: SkillRun) -> bool:

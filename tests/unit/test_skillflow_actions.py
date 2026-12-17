@@ -10,6 +10,7 @@ import pytest
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.actions import ACTIONS, Outcome, SkillActions, outcome_text, version_of
 from orchestrator.skillflow.models import RUN_STATES
+from orchestrator.skillflow.moves import MoveResult
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import ENGLISH, current_language, telegram_language
 from orchestrator.tg_uk import TEXTS
@@ -46,6 +47,31 @@ class Wake:
         self.calls += 1
 
 
+class FakeMoves:
+    """TicketMoves as SkillActions uses it: `target_list` is what targets() answers, `known` what knows() answers,
+    `result` what unsort and move answer; each call is recorded with the run's state as handed over."""
+
+    def __init__(self):
+        self.target_list = ["parent"]
+        self.known = True
+        self.result: MoveResult | None = None
+        self.calls: list[tuple] = []
+
+    def targets(self, run):
+        return list(self.target_list)
+
+    def knows(self, run):
+        return self.known
+
+    async def unsort(self, run):
+        self.calls.append(("unsort", run.id, run.state))
+        return self.result or MoveResult(False, (), "To Do", False, "")
+
+    async def move(self, run, repo_id, text):
+        self.calls.append(("move", run.id, run.state, repo_id, text))
+        return self.result or MoveResult(True, (), "", False, "")
+
+
 @pytest.fixture
 def conn(tmp_path):
     return connect(tmp_path / "reviewer.db")
@@ -73,9 +99,20 @@ def language():
 
 
 @pytest.fixture
-def actions(store, chat, wake, language):
+def moves():
+    return FakeMoves()
+
+
+@pytest.fixture
+def actions(store, chat, wake, language, moves):
     return SkillActions(store, chat, wake, now=lambda: T0,
-                        language_of=lambda scope: language[0])
+                        language_of=lambda scope: language[0], moves=moves)
+
+
+@pytest.fixture
+def bare(store, chat, wake):
+    """A layer without TicketMoves."""
+    return SkillActions(store, chat, wake, now=lambda: T0)
 
 
 def waiting_run(store, state="waiting", phase="work", ask=(100,), **data):
@@ -101,14 +138,19 @@ TAKES = {
     "text": ("waiting", "stopped", "interrupted", "no_change"),
     "drop": ("queued", "deferred", "waiting", "stopped", "interrupted"),
     "close": ("no_change",),
+    "unsort": ("waiting", "stopped", "interrupted", "no_change"),
+    "move": ("waiting", "stopped", "interrupted", "no_change"),
 }
-TAKEN_TO = {"approve": "queued", "text": "queued", "drop": "dropped", "close": "dropped"}
+TAKEN_TO = {"approve": "queued", "text": "queued", "drop": "dropped", "close": "dropped", "unsort": "dropped",
+            "move": "dropped"}
+REASONS = {"drop": "dropped by the operator", "close": "closed by the operator",
+           "unsort": "back to unsorted by the operator", "move": "moved to parent by the operator"}
 
 
 @pytest.mark.parametrize("what, state", [(what, state) for what in ACTIONS for state in RUN_STATES])
 async def test_each_action_is_taken_in_its_states_only(actions, store, what, state):
     run = waiting_run(store, state=state, standalone=True)
-    out = await actions.act(run.id, what, text="use the staging login")
+    out = await actions.act(run.id, what, text="use the staging login", target="parent")
     got = store.run(run.id)
     if state in TAKES[what]:
         assert out.done and got.state == TAKEN_TO[what] and out.run.state == got.state
@@ -116,8 +158,8 @@ async def test_each_action_is_taken_in_its_states_only(actions, store, what, sta
             assert got.pending == "use the staging login"
         if what == "approve":
             assert got.pending == ""
-        if what in ("drop", "close"):
-            assert got.reason == ("dropped by the operator" if what == "drop" else "closed by the operator")
+        if what in REASONS:
+            assert got.reason == REASONS[what]
     else:
         assert (out.done, out.code, out.values) == (False, "state", {"state": state}) and got.state == state
 
@@ -152,6 +194,23 @@ NEW = [
      "Closed. The branch feature/ACME-1 is on the forge; Cleave pushes nothing more."),
     (Outcome(True, "closed_push_started", {"branch": "feature/ACME-1"}),
      "Closed. A push of feature/ACME-1 was started and may have reached the forge; Cleave pushes nothing more."),
+    (Outcome(True, "unsorted", {"problems": ""}), "Back in Unsorted."),
+    (Outcome(True, "unsorted", {"problems": "label not removed: HTTPStatusError 403; comment not posted: ReadTimeout"}),
+     "Back in Unsorted. Not done: label not removed: HTTPStatusError 403; comment not posted: ReadTimeout."),
+    (Outcome(True, "moved", {"repo": "parent", "problems": ""}), "Moved to parent; a new run is queued."),
+    (Outcome(True, "moved", {"repo": "parent", "problems": "label not removed: HTTPStatusError 403"}),
+     "Moved to parent; a new run is queued. Not done: label not removed: HTTPStatusError 403."),
+    (Outcome(True, "move_fell_back", {"repo": "parent", "reason": "paused", "problems": ""}),
+     "Not moved to parent: paused. The ticket is back in Unsorted."),
+    (Outcome(True, "move_fell_back", {"repo": "parent", "reason": "paused", "problems": "status not restored: X"}),
+     "Not moved to parent: paused. The ticket is back in Unsorted. Not done: status not restored: X."),
+    (Outcome(True, "move_not_done", {"repo": "parent", "reason": "taken into another repo, not parent",
+                                     "problems": ""}),
+     "Not moved to parent: taken into another repo, not parent."),
+    (Outcome(False, "no_target", {"repo": "parent"}), "parent cannot take this ticket now; nothing was done."),
+    (Outcome(False, "pushed", {"branch": "feature/ACME-1"}),
+     "This run pushed feature/ACME-1; use Drop instead; nothing was done."),
+    (Outcome(False, "unmovable", {"repo": "app"}), "This ticket cannot leave app from here; nothing was done."),
 ]
 
 
@@ -328,8 +387,9 @@ async def test_offers_are_what_check_would_take(actions, store, state):
 async def test_offers_while_unsent_or_unasked(actions, store):
     run = _queue(store, waiting_run(store, state="stopped"), buttons=True)
     assert actions.offers(run) == ("text",)
-    assert actions.offers(waiting_run(store, state="no_change", standalone=False)) == ("text", "close")
-    assert actions.offers(waiting_run(store, ask=())) == ("text", "drop")
+    assert actions.offers(waiting_run(store, state="no_change", standalone=False)) == (
+        "text", "close", "unsort", "move")
+    assert actions.offers(waiting_run(store, ask=())) == ("text", "drop", "unsort", "move")
 
 
 # --- the language and the dashboard's line ---
@@ -344,10 +404,11 @@ async def test_the_dashboard_line_is_in_the_runs_language(actions, store, chat, 
     assert chat.notes == [(run.id, line)]
 
 
-@pytest.mark.parametrize("what, label", [("drop", "Drop"), ("text", "Reply"), ("close", "Close")])
+@pytest.mark.parametrize("what, label", [("drop", "Drop"), ("text", "Reply"), ("close", "Close"),
+                                         ("unsort", "Back to Unsorted"), ("move", "Move")])
 async def test_the_dashboard_line_names_the_action(actions, store, chat, what, label):
     run = waiting_run(store, state="no_change" if what == "close" else "waiting", standalone=True)
-    out = await actions.act(run.id, what, text="go on")
+    out = await actions.act(run.id, what, text="go on", target="parent")
     await actions.announce(what, out)
     assert chat.notes == [(run.id, f"🖥 Dashboard: {label} — {outcome_text(out)}")]
 
@@ -386,3 +447,113 @@ async def test_a_line_that_fails_fails_nothing(actions, store, chat, note, caplo
     assert "telegram said no" not in caplog.text
     if isinstance(chat.note_result, Exception):
         assert "RuntimeError" in caplog.text
+
+
+# --- Back to Unsorted and Move ---
+
+async def test_unsort_on_no_change_claims_dropped_and_calls_moves(actions, store, moves, chat, wake):
+    run = waiting_run(store, state="no_change", standalone=True)
+    out = await actions.act(run.id, "unsort")
+    got = store.run(run.id)
+    assert (got.state, got.reason) == ("dropped", "back to unsorted by the operator")
+    # The run as read: the tracker comment is worded by its state.
+    assert moves.calls == [("unsort", run.id, "no_change")]
+    assert (out.done, out.code, out.values) == (True, "unsorted", {"problems": ""}) and out.run.state == "dropped"
+    assert wake.calls == 1 and chat.settled == [(run.id, ENGLISH)]
+
+
+async def test_move_claims_with_reason_and_target(actions, store, moves):
+    run = waiting_run(store, state="stopped")
+    store.drop_sent(run.id, 0, NOW, shown="ACME-1 · the session's last text")
+    run = store.run(run.id)
+    out = await actions.act(run.id, "move", target="parent", version=version_of(run))
+    got = store.run(run.id)
+    assert (got.state, got.reason) == ("dropped", "moved to parent by the operator")
+    assert moves.calls == [("move", run.id, "stopped", "parent", run.shown["text"])]
+    assert (out.done, out.code, out.values) == (True, "moved", {"repo": "parent", "problems": ""})
+
+
+@pytest.mark.parametrize("result, code, values", [
+    (MoveResult(True, ("label not removed: HTTPStatusError 403", "comment not posted: ReadTimeout"), "", False, ""),
+     "moved", {"repo": "parent",
+               "problems": "label not removed: HTTPStatusError 403; comment not posted: ReadTimeout"}),
+    (MoveResult(False, (), "To Do", True, "paused"),
+     "move_fell_back", {"repo": "parent", "reason": "paused", "problems": ""}),
+    (MoveResult(False, (), "", False, "taken into another repo, not parent"),
+     "move_not_done", {"repo": "parent", "reason": "taken into another repo, not parent", "problems": ""}),
+])
+async def test_move_says_how_it_ended(actions, store, moves, result, code, values):
+    moves.result = result
+    run = waiting_run(store, state="stopped")
+    out = await actions.act(run.id, "move", target="parent")
+    assert (out.done, out.code, out.values) == (True, code, values) and store.run(run.id).state == "dropped"
+
+
+async def test_unsort_says_what_was_not_done(actions, store, moves):
+    moves.result = MoveResult(False, ("no tracker",), "", False, "")
+    run = waiting_run(store, state="no_change", standalone=True)
+    out = await actions.act(run.id, "unsort")
+    assert (out.code, out.values) == ("unsorted", {"problems": "no tracker"})
+    assert outcome_text(out) == "Back in Unsorted. Not done: no tracker."
+
+
+@pytest.mark.parametrize("what", ["unsort", "move"])
+@pytest.mark.parametrize("data, branch", [
+    ({"pushed": True, "branch": "feature/ACME-1"}, "feature/ACME-1"),
+    ({"push_branch": "feature/ACME-2"}, "feature/ACME-2"),
+])
+async def test_unsort_refused_when_pushed(actions, store, moves, what, data, branch):
+    run = waiting_run(store, state="no_change", standalone=True, **data)
+    out = await actions.act(run.id, what, target="parent")
+    assert (out.done, out.code, out.values) == (False, "pushed", {"branch": branch})
+    assert store.run(run.id).state == "no_change" and moves.calls == []
+    assert what not in actions.offers(run)
+
+
+async def test_move_refused_for_target_not_offered(actions, store, moves, wake):
+    run = waiting_run(store, state="stopped")
+    for target in ("ios", ""):
+        out = await actions.act(run.id, "move", target=target)
+        assert (out.done, out.code, out.values) == (False, "no_target", {"repo": target})
+    assert store.run(run.id) == run and moves.calls == [] and wake.calls == 0
+
+
+@pytest.mark.parametrize("what", ["unsort", "move"])
+async def test_a_run_whose_repo_is_gone_is_not_moved(actions, store, moves, what):
+    moves.known = False
+    run = waiting_run(store, state="stopped")
+    out = await actions.act(run.id, what, target="parent")
+    assert (out.done, out.code, out.values) == (False, "unmovable", {"repo": "app"})
+    assert store.run(run.id).state == "stopped" and moves.calls == []
+    assert actions.offers(run) == ("approve", "text", "drop")
+
+
+@pytest.mark.parametrize("what", ["unsort", "move"])
+async def test_without_ticket_moves_neither_is_taken(bare, store, what):
+    run = waiting_run(store, state="stopped")
+    out = await bare.act(run.id, what, target="parent")
+    assert (out.done, out.code) == (False, "unmovable") and store.run(run.id).state == "stopped"
+    assert bare.offers(run) == ("approve", "text", "drop") and bare.targets(run) == []
+
+
+@pytest.mark.parametrize("what", ["unsort", "move"])
+async def test_unsort_and_move_wait_for_the_card_to_go_out(actions, store, moves, what):
+    run = _queue(store, waiting_run(store, state="no_change", standalone=True), buttons=False)
+    out = await actions.act(run.id, what, target="parent")
+    assert (out.done, out.code) == (False, "unsent") and moves.calls == []
+
+
+@pytest.mark.parametrize("what", ["unsort", "move"])
+async def test_second_press_takes_nothing(actions, store, moves, what):
+    run = waiting_run(store, state="no_change", standalone=True)
+    first = await actions.act(run.id, what, target="parent", version=version_of(run))
+    second = await actions.act(run.id, what, target="parent", version=version_of(run))
+    assert first.done and not second.done and len(moves.calls) == 1
+
+
+async def test_offers_lists_unsort_and_move(actions, store, moves):
+    assert actions.offers(waiting_run(store, state="stopped")) == ("approve", "text", "drop", "unsort", "move")
+    assert actions.offers(waiting_run(store, state="running")) == ()
+    assert actions.targets(waiting_run(store, state="stopped")) == ["parent"]
+    moves.target_list = []
+    assert actions.offers(waiting_run(store, state="stopped")) == ("approve", "text", "drop", "unsort")

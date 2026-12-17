@@ -51,6 +51,12 @@ class TicketMoves:
         return [each for each in served_repo_ids(project, project_id, self._served)
                 if each != repo_id and self._is_running(project_id, each)]
 
+    def knows(self, run: SkillRun) -> bool:
+        """Whether the run's repo is still in its project: unsort and move read the repo's label and statuses."""
+        project_id, _, repo_id = run.scope.partition("/")
+        project = self._projects.get(project_id)
+        return project is not None and repo_id in project.repos
+
     async def unsort(self, run: SkillRun) -> MoveResult:
         project_id, _, repo_id = run.scope.partition("/")
         problems: list[str] = []
