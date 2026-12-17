@@ -1,0 +1,165 @@
+"""Back to Unsorted and Move to <repo>: the tracker writes that undo a take (the repo label, the status), with Cleave's
+own English comment, and Move's new take into another repo of the same organization. The caller has already claimed the
+run as dropped; every write here is best effort, and one that fails is named in the result, never tried again."""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from config.schemas import LoadedProject
+from integrations.base.tracker import TrackerInterface
+from orchestrator.reviewer.service import utcnow
+from orchestrator.skillflow.assigned import _said
+from orchestrator.skillflow.labelfree import is_label_free, served_repo_ids
+from orchestrator.skillflow.manual import ManualTake
+from orchestrator.skillflow.models import SkillRun
+from orchestrator.skillflow.store import SkillStore
+from orchestrator.switches import scope_of
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class MoveResult:
+    taken: bool                 # move: the new run exists; unsort: always False
+    problems: tuple[str, ...]   # one short English line per failed write, e.g. "label not removed: HTTPStatusError 403"
+    status: str                 # the status restored, "" when skipped
+    fell_back: bool             # move only: the take failed and the ticket went back to Unsorted
+    reason: str                 # move only: the take's refusal, "" when taken
+
+
+class TicketMoves:
+    def __init__(self, projects: Mapping[str, LoadedProject], tracker_for: Callable[[str], TrackerInterface | None],
+                 store: SkillStore, take: ManualTake, *, served: frozenset[str],
+                 is_running: Callable[[str, str], bool], runs_dir: Path):
+        self._projects = projects
+        self._tracker_for = tracker_for
+        self._store = store
+        self._take = take
+        self._served = served
+        self._is_running = is_running   # (project, repo) -> whether its tickets are not paused
+        self._runs_dir = runs_dir
+
+    def targets(self, run: SkillRun) -> list[str]:
+        """The repos, in project order, Move can take the run's ticket into: served, not paused, not its own."""
+        project_id, _, repo_id = run.scope.partition("/")
+        project = self._projects.get(project_id)
+        if project is None:
+            return []
+        return [each for each in served_repo_ids(project, project_id, self._served)
+                if each != repo_id and self._is_running(project_id, each)]
+
+    async def unsort(self, run: SkillRun) -> MoveResult:
+        project_id, _, repo_id = run.scope.partition("/")
+        problems: list[str] = []
+        status = await self._restore(run, project_id, self._label(project_id, repo_id), problems)
+        return MoveResult(False, tuple(problems), status, False, "")
+
+    async def move(self, run: SkillRun, repo_id: str, text: str) -> MoveResult:
+        """`text`: the session's last text, handed to the new run in handoff.md."""
+        project_id, _, old_repo = run.scope.partition("/")
+        tracker = self._tracker_for(project_id)
+        project = self._projects[project_id]
+        old_label, new_label = self._label(project_id, old_repo), self._label(project_id, repo_id)
+        problems: list[str] = []
+        swapped = True
+        if tracker is not None:
+            if old_label:
+                swapped &= await _write(problems, "label not removed", tracker.remove_labels(run.ticket_id, [old_label]))
+            if new_label:
+                swapped &= await _write(problems, "label not added", tracker.add_labels(run.ticket_id, [new_label]))
+        free = is_label_free(project)
+        # The take of a labelled ticket routes by its first repo label: with the old one still on, or the new one
+        # missing, it would go back to the old repo, or nowhere.
+        if not free and (tracker is None or not swapped):
+            reason = "the labels were not swapped"
+        else:
+            try:
+                answer = await (self._take.take_into(run.ticket_id, project_id, repo_id) if free
+                                else self._take([run.ticket_id]))
+            except Exception as e:
+                logger.warning("Move of %s to %s failed: %s", run.ticket_id, repo_id, _said(e))
+                answer = {"valid": [], "invalid": [_said(e)]}
+            reason = ""
+            if not answer["valid"]:
+                reason = answer["invalid"][0] if answer["invalid"] else "no answer"
+                reason = reason.removeprefix(f"{run.ticket_id}: ")
+        if reason:
+            # In neither repo otherwise: the label scan refuses a ticket that has any run, even an ended one.
+            status = await self._restore(run, project_id, new_label, problems)
+            return MoveResult(False, tuple(problems), status, True, reason)
+        self._carry_over(run, scope_of(project_id, repo_id), old_repo, text)
+        return MoveResult(True, tuple(problems), "", False, "")
+
+    def _carry_over(self, run: SkillRun, scope: str, old_repo: str, text: str) -> None:
+        """The new run gets the old run's status, so Back to Unsorted after Move restores the status from before the
+        first take; and the old session's last text as handoff.md beside its ticket files."""
+        new = max(self._store.runs_for_ticket(scope, run.ticket_id), key=lambda each: each.created_at, default=None)
+        if new is None:
+            return
+        if "status" in run.facts:
+            new.facts["status"] = run.facts["status"]
+        else:
+            new.facts.pop("status", None)
+        self._store.save(new, utcnow().isoformat())
+        files = self._runs_dir / new.id / "ticket"
+        files.mkdir(parents=True, exist_ok=True)
+        outcome = f"\n\nIts outcome there: {run.outcome}" if run.outcome else ""
+        (files / "handoff.md").write_text(
+            f"# Handoff from {old_repo}\n\nThis ticket was moved here from the repo {old_repo}.{outcome}\n\n"
+            f"## The last text of the session in {old_repo}\n\n{text}\n")
+
+    def _label(self, project_id: str, repo_id: str) -> str:
+        """The repo's label on the tracker; "" in a label-free organization, which writes none."""
+        project = self._projects[project_id]
+        return "" if is_label_free(project) else project.repos[repo_id].tracker_label
+
+    async def _restore(self, run: SkillRun, project_id: str, label: str, problems: list[str]) -> str:
+        """Back to Unsorted's writes: `label` removed, the comment, the status from before the take. Answers the status
+        restored, "" when none was."""
+        tracker = self._tracker_for(project_id)
+        if tracker is None:
+            problems.append("no tracker")
+            return ""
+        if label:
+            await _write(problems, "label not removed", tracker.remove_labels(run.ticket_id, [label]))
+        await _write(problems, "comment not posted", tracker.add_comment(run.ticket_id, _comment(run)))
+        status = self._status(run, project_id)
+        if status and not await _write(problems, "status not restored", tracker.transition_ticket(run.ticket_id, status)):
+            return ""
+        return status
+
+    def _status(self, run: SkillRun, project_id: str) -> str:
+        """The status the intake recorded before its move to in progress; todo when that was the in-progress status
+        (a re-take), which list_assigned_todo would never list."""
+        status = run.facts.get("status", "")
+        tracker_cfg = self._projects[project_id].config.tracker
+        if tracker_cfg.provider == "jira":
+            todo, in_progress = tracker_cfg.jira.statuses.todo, tracker_cfg.jira.statuses.in_progress
+        else:
+            todo, in_progress = "todo", "in_progress"
+        return todo if status and status.casefold() == in_progress.casefold() else status
+
+
+def _comment(run: SkillRun) -> str:
+    """Cleave's own words, in English: the session's text is in the operator's language."""
+    repo_id = run.scope.partition("/")[2]
+    if run.state == "no_change":
+        outcome = f" ({run.outcome})" if run.outcome else ""
+        text = f"Cleave: {repo_id} has nothing to change for this ticket{outcome}."
+    else:
+        text = f"Cleave stopped work on this ticket in {repo_id}."
+    text += " The ticket is back in its earlier status."
+    return f"{text}\n\n{run.status_line}" if run.status_line else text
+
+
+async def _write(problems: list[str], what: str, write) -> bool:
+    """Whether the write landed; a failure is one line in `problems`."""
+    try:
+        await write
+    except Exception as e:
+        problems.append(f"{what}: {_said(e)}")
+        return False
+    return True
