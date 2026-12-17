@@ -108,7 +108,7 @@ class SkillIntake:
                     return Taken(None, "ticket not fetched")
                 await write_parent_file(files, ticket, tracker)
                 if handoff:
-                    (files / "handoff.md").write_text(handoff)
+                    (files / "handoff.md").write_text(handoff, encoding="utf-8")
                 # The staged flow opened its PR, and the age cleanup may have removed its workspace since: no directory
                 # says so then. Before anything is written to the tracker.
                 if not explicit and _has_pr_comment(files / "comments.md"):
