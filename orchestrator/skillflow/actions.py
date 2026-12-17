@@ -105,6 +105,8 @@ def outcome_text(outcome: Outcome) -> str:
         return _not_done(tr("Not moved to {repo}: {reason}.", repo=values["repo"], reason=values["reason"]), values)
     if code == "no_target":
         return tr("{repo} cannot take this ticket now; nothing was done.", repo=values["repo"])
+    if code == "no_target_given":
+        return tr("Pick a repo to move the ticket to; nothing was done.")
     if code == "pushed":
         return tr("This run pushed {branch}; use Drop instead; nothing was done.", branch=values["branch"])
     if code == "unmovable":
@@ -153,16 +155,30 @@ class SkillActions:
             current = self._store.run(run.id)
             return Outcome(False, "unreadable") if current is None else Outcome(False, "state",
                                                                                 {"state": current.state})
-        if what == "unsort":
-            # The run as read, not as taken: the ticket's comment is worded by the state it stopped in.
-            code, values = _moved(what, await self._moves.unsort(run), target)
-        elif what == "move":
-            code, values = _moved(what, await self._moves.move(run, target, run.shown.get("text", "")), target)
-        self._wake()
-        # The buttons settle leaves are labelled in the run's language, whoever pressed.
-        with telegram_language(self._language_of(run.scope)):
-            await self._chat.settle(taken)
+        try:
+            if what in ("unsort", "move"):
+                code, values = await self._moved(run, what, target)
+        finally:
+            # The run is dropped whatever the ticket's writes did: its message loses its buttons all the same.
+            self._wake()
+            # The buttons settle leaves are labelled in the run's language, whoever pressed.
+            with telegram_language(self._language_of(run.scope)):
+                await self._chat.settle(taken)
         return Outcome(True, code, values, taken)
+
+    async def _moved(self, run: SkillRun, what: str, target: str) -> tuple[str, dict[str, str]]:
+        """Unsort's or move's writes on the claimed run's ticket, and the outcome's code and values; a write that
+        raises is one problem, never the press's failure."""
+        try:
+            if what == "unsort":
+                # The run as read, not as taken: the ticket's comment is worded by the state it stopped in.
+                result = await self._moves.unsort(run)
+            else:
+                result = await self._moves.move(run, target, run.shown.get("text", ""))
+        except Exception as e:
+            logger.warning("Skill run %s: %s of its ticket failed: %s", run.id, what, type(e).__name__)
+            result = MoveResult(False, (f"internal error: {type(e).__name__}",), "", False, "internal error")
+        return _moved(what, result, target)
 
     async def act(self, run_id: str, what: str, *, text: str = "", version: str | None = None,
                   target: str = "") -> Outcome:
@@ -174,14 +190,14 @@ class SkillActions:
             return Outcome(False, "not_known")
         if version is not None and version != version_of(run):
             return Outcome(False, "moved_on")
-        refusal = self._refusal(run, what, target)
+        refusal = self._refusal(run, what, target or "")
         if refusal is not None:
             return refusal
         return await self.take(run, what, text, target)
 
     def offers(self, run: SkillRun) -> tuple[str, ...]:
         """The actions, of ACTIONS, that act would not refuse on the run as read: move with one of its targets."""
-        return tuple(what for what in ACTIONS if self._refusal(run, what) is None)
+        return tuple(what for what in ACTIONS if self._refusal(run, what, offering=True) is None)
 
     def targets(self, run: SkillRun) -> list[str]:
         """The repos move takes the run's ticket into."""
@@ -202,11 +218,11 @@ class SkillActions:
         except Exception as e:
             logger.warning("Skill run %s: the dashboard's line not sent: %s", run.id, type(e).__name__)
 
-    def _refusal(self, run: SkillRun, what: str, target: str | None = None) -> Outcome | None:
+    def _refusal(self, run: SkillRun, what: str, target: str = "", *, offering: bool = False) -> Outcome | None:
         """check(), and an Approve by the run's id on a run with no asking message out (a row of an older version):
         Telegram cannot approve it either. Not check's: SkillReplies answers that case by the message tapped.
         For unsort and move, a layer without TicketMoves or a run whose repo left its project, and for move a
-        `target` not among the targets (None: any target, as offers asks)."""
+        `target` not given or not among the targets (`offering`: any target, as offers asks)."""
         refusal = self.check(run, what)
         if refusal is None and what == "approve" and not run.ask_message_ids:
             return Outcome(False, "unsent")
@@ -214,8 +230,13 @@ class SkillActions:
             return Outcome(False, "unmovable", {"repo": run.scope.partition("/")[2]})
         if refusal is None and what == "move":
             targets = self._moves.targets(run)
-            if (not targets) if target is None else (target not in targets):
-                return Outcome(False, "no_target", {"repo": target or ""})
+            if offering:
+                if not targets:
+                    return Outcome(False, "no_target", {"repo": ""})
+            elif not target:
+                return Outcome(False, "no_target_given")
+            elif target not in targets:
+                return Outcome(False, "no_target", {"repo": target})
         return refusal
 
 

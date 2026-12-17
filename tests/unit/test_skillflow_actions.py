@@ -54,7 +54,7 @@ class FakeMoves:
     def __init__(self):
         self.target_list = ["parent"]
         self.known = True
-        self.result: MoveResult | None = None
+        self.result: MoveResult | Exception | None = None
         self.calls: list[tuple] = []
 
     def targets(self, run):
@@ -65,10 +65,14 @@ class FakeMoves:
 
     async def unsort(self, run):
         self.calls.append(("unsort", run.id, run.state))
+        if isinstance(self.result, Exception):
+            raise self.result
         return self.result or MoveResult(False, (), "To Do", False, "")
 
     async def move(self, run, repo_id, text):
         self.calls.append(("move", run.id, run.state, repo_id, text))
+        if isinstance(self.result, Exception):
+            raise self.result
         return self.result or MoveResult(True, (), "", False, "")
 
 
@@ -208,6 +212,7 @@ NEW = [
                                      "problems": ""}),
      "Not moved to parent: taken into another repo, not parent."),
     (Outcome(False, "no_target", {"repo": "parent"}), "parent cannot take this ticket now; nothing was done."),
+    (Outcome(False, "no_target_given"), "Pick a repo to move the ticket to; nothing was done."),
     (Outcome(False, "pushed", {"branch": "feature/ACME-1"}),
      "This run pushed feature/ACME-1; use Drop instead; nothing was done."),
     (Outcome(False, "unmovable", {"repo": "app"}), "This ticket cannot leave app from here; nothing was done."),
@@ -512,9 +517,11 @@ async def test_unsort_refused_when_pushed(actions, store, moves, what, data, bra
 
 async def test_move_refused_for_target_not_offered(actions, store, moves, wake):
     run = waiting_run(store, state="stopped")
-    for target in ("ios", ""):
+    out = await actions.act(run.id, "move", target="ios")
+    assert (out.done, out.code, out.values) == (False, "no_target", {"repo": "ios"})
+    for target in ("", None):
         out = await actions.act(run.id, "move", target=target)
-        assert (out.done, out.code, out.values) == (False, "no_target", {"repo": target})
+        assert (out.done, out.code) == (False, "no_target_given")
     assert store.run(run.id) == run and moves.calls == [] and wake.calls == 0
 
 
@@ -557,3 +564,18 @@ async def test_offers_lists_unsort_and_move(actions, store, moves):
     assert actions.targets(waiting_run(store, state="stopped")) == ["parent"]
     moves.target_list = []
     assert actions.offers(waiting_run(store, state="stopped")) == ("approve", "text", "drop", "unsort")
+
+
+@pytest.mark.parametrize("what, code, values", [
+    ("unsort", "unsorted", {"problems": "internal error: OSError"}),
+    ("move", "move_not_done", {"repo": "parent", "reason": "internal error", "problems": "internal error: OSError"}),
+])
+async def test_writes_that_raise_still_settle_the_dropped_run(actions, store, moves, chat, wake, caplog,
+                                                               what, code, values):
+    moves.result = OSError("disk full at /secret/path")
+    run = waiting_run(store, state="stopped")
+    with caplog.at_level(logging.WARNING, logger="orchestrator.skillflow.actions"):
+        out = await actions.act(run.id, what, target="parent")
+    assert (out.done, out.code, out.values) == (True, code, values)
+    assert store.run(run.id).state == "dropped" and wake.calls == 1 and chat.settled == [(run.id, ENGLISH)]
+    assert "OSError" in caplog.text and "/secret/path" not in caplog.text
