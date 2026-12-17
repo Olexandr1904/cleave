@@ -42,7 +42,9 @@ from orchestrator.skillflow.messages import (
     review_already,
     review_held_stop,
     review_none,
+    stop_condition,
     stop_message,
+    stopped_with_change,
     waiting_message,
     worktree_left_line,
     wrote_code_message,
@@ -639,13 +641,13 @@ class SkillRunner(PublishSteps, ReviewSteps):
         raise Deferred
 
     async def _read_turn(self, repo: SkillRepo, run: SkillRun, text: str, *, review: str | None = None) -> None:
-        """What the turn's end means: a question parks the run as waiting, the skill's stop as stopped; a result
-        without a change ends it as no_change, one with a change goes on to the commit. On a reviewable run the
-        stop before code of a plan not yet reviewed is held for its review instead. `review`: None for an ordinary
-        turn; for the message of the author's answer to a plan review, the review's block, which the operator's
-        message carries. The review then ends with the park, and a change stops the run instead of going on to the
-        commit: the session wrote code before the plan was approved, and a wait that is no stop before code is
-        followed by the stop held before the review."""
+        """What the turn's end means: a question parks the run as waiting, the skill's stop as stopped (in its commit
+        step when the worktree holds a change); a result without a change ends it as no_change, one with a change
+        goes on to the commit. On a reviewable run the stop before code of a plan not yet reviewed is held for its
+        review instead. `review`: None for an ordinary turn; for the message of the author's answer to a plan review,
+        the review's block, which the operator's message carries. The review then ends with the park, and a change
+        stops the run instead of going on to the commit: the session wrote code before the plan was approved, and a
+        wait that is no stop before code is followed by the stop held before the review."""
         end = read_turn_end(text, run.ticket_id)
         notes = repo.checkout.path / self._notes_rel(repo, run)
         if end.kind == "waiting":
@@ -675,6 +677,23 @@ class SkillRunner(PublishSteps, ReviewSteps):
             return
         run.outcome, run.status_line, run.needs_user = end.status.outcome, end.status.line, end.status.needs_user
         if end.kind == "stop":
+            # In the work step Approve only says ok to a stop: a change the skill stopped with would never be
+            # published (seen live: a finished, committed change got "ok" turn after turn). A change that cannot be
+            # read against its base counts as none: the skill's stop still reaches the operator.
+            try:
+                worktree = self._worktree(repo, run)
+                changed = (not self._refused_base(run) and not await self._base_gone(repo, run)
+                           and await repo.checkout.has_change(worktree, self._base(repo, run)))
+            except CheckoutError:
+                changed = False
+            if changed:
+                if review is not None:
+                    self._review_relayed(run, notes, "commit")
+                else:
+                    run.phase = "commit"
+                await self._park(run, "stopped", stopped_with_change(stop_condition(run.outcome)),
+                                 lambda r: wrote_code_message(r, text, notes, review or ""), buttons=True)
+                return
             if review is not None:
                 self._review_relayed(run, notes, "work")
             await self._park(run, "stopped", "", lambda r: stop_message(r, text, notes, review or ""), buttons=True)

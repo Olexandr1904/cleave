@@ -26,6 +26,7 @@ _CUT = N_("… (cut: see the notes directory for the session's files)")
 TITLE_LIMIT = 200       # characters of a finding's title in a message
 ANSWER_LIMIT = 300      # characters of the author's answer line in a message
 WROTE_CODE = "the session wrote code before the plan was approved"     # a stop reason: plain English
+_WITH_CHANGE = "the skill stopped with a change in the worktree"     # a stop reason, before its condition
 READER_FAILED = N_("the reader's session failed")
 READER_UNREADABLE = N_("the reader's answer could not be read")
 READER_NOT_KEPT = N_("the reader's answer could not be saved")
@@ -105,16 +106,26 @@ def waiting_message(run: SkillRun, text: str, notes: Path, review: str = "") -> 
                      notes, tr("Reply to answer, or tap Approve to say ok; Drop ends the run."), review)
 
 
+def stop_condition(outcome: str) -> str:
+    """The condition of the skill's stop: its outcome, "stopped: <condition>", without the leading "stopped"."""
+    return _STOPPED.sub("", outcome, count=1).strip()
+
+
+def stopped_with_change(condition: str) -> str:
+    """The stop reason of the skill's stop with a change in the worktree: plain English, with its condition."""
+    return f"{_WITH_CHANGE}: {condition}" if condition else _WITH_CHANGE
+
+
 def stop_message(run: SkillRun, text: str, notes: Path, review: str = "") -> str:
     """The skill's own stop: its outcome, "stopped: <condition>", gives the condition. Approve says ok to it, as to a
     question (prompts.resume_prompt)."""
-    condition = _STOPPED.sub("", run.outcome, count=1).strip()
-    return _relaying(run, _stopped(run, condition), text, notes,
+    return _relaying(run, _stopped(run, stop_condition(run.outcome)), text, notes,
                      tr("Reply to answer, or tap Approve to say ok; Drop ends the run."), review)
 
 
 def wrote_code_message(run: SkillRun, text: str, notes: Path, review: str) -> str:
-    """The session wrote code at its stop before code (run.reason is WROTE_CODE): Approve publishes what it wrote."""
+    """A stop that holds a change in the worktree, which run.reason names: the session wrote code at its stop before
+    code (WROTE_CODE), or the skill stopped with a change (stopped_with_change). Approve publishes the change."""
     return _relaying(run, _stopped(run, run.reason), text, notes,
                      tr("Approve publishes the change as it is; a reply goes to the session; Drop ends the run."),
                      review)

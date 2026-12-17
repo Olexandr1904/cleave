@@ -26,6 +26,7 @@ from tests.unit.skillflow_rig import CHAT_ID, NOW, PR_URL, T0, TOKEN, Rig
 
 IN_TWO_HOURS = T0 + timedelta(hours=2)
 RESULT = "ACME-1 | no app fix | needs user: no"
+TOO_LARGE = "ACME-1 | stopped: too-large | tested: partial | review: - | needs user: yes\nThe approved part is ready."
 TIMEOUT = RuntimeError("Claude Code CLI timed out after 14400s")
 LOGIN = CLIError("x", result_error="Not logged in · Please run /login")
 
@@ -88,6 +89,42 @@ async def test_the_skills_stop_parks_the_run(tmp_path):
     run = await rig.go()
     assert (run.state, run.outcome, run.needs_user) == ("stopped", "stopped: low-confidence", True)
     assert "— stopped, waiting for you: low-confidence" in rig.notifier.sent[-1].text and rig.notifier.sent[-1].buttons
+
+async def test_a_skills_stop_with_a_change_waits_in_the_commit_step(tmp_path):
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    rig.checkout.changed = True
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason, run.outcome) == (
+        "stopped", "commit", "the skill stopped with a change in the worktree: too-large", "stopped: too-large")
+    assert len(rig.llm.calls) == 1 and "Approve publishes the change as it is" in rig.notifier.sent[-1].text
+
+async def test_approve_publishes_a_skills_stop_with_a_change(tmp_path):
+    rig = Rig(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]; rig.write_description("d")
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    run = await rig.go()
+    await replies.handle_callback("sk_ok", run.id, run.chat_id, rig.notifier.sent[-1].message_id)
+    run = await rig.go()
+    assert rig.llm.calls[1]["prompt"].startswith("Cleave will now publish this change.") and run.state == "pr_open"
+
+async def test_a_reply_to_a_skills_stop_with_a_change_goes_to_the_session(tmp_path):
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    rig.checkout.changed = True
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    run = await rig.go()
+    await replies.handle_reply(run.chat_id, rig.notifier.sent[-1].message_id, "keep going")
+    run = rig.store.run(run.id)
+    assert (run.state, run.phase, run.pending) == ("queued", "work", "keep going")
+
+@pytest.mark.parametrize("unchanged", [
+    lambda r: setattr(r.checkout, "change_error", CheckoutError("boom")),
+    lambda r: setattr(r.checkout, "changed", False),
+], ids=["not-read", "no-change"])
+async def test_a_skills_stop_whose_worktree_is_not_read_stops_as_before(tmp_path, unchanged):
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    unchanged(rig)
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "work", "")
 
 @pytest.mark.parametrize("break_it, reason", [
     (lambda r: setattr(r.checkout, "prepare_error", CheckoutError("the skill checkout has local changes: x")), "local changes"),

@@ -439,7 +439,7 @@ A usage limit or a failing login that one run meets holds every run's next start
 **A turn's end.** Cleave reads the first line of the session's final message:
 
 - a status line for this ticket, `ACME-1 | <outcome> | … | needs user: yes/no` (markdown around it or around a field is fine: backticks, bold, italics, strikethrough):
-  - an outcome whose first word is `stopped`, whatever markup is around that word (`_stopped_: …`, `**stopped:** …`, `[_stopped_] …`), is the skill's stop: the run parks as `stopped`. `stoppedX`, `stopped2`, `unstopped` or `not stopped` are not;
+  - an outcome whose first word is `stopped`, whatever markup is around that word (`_stopped_: …`, `**stopped:** …`, `[_stopped_] …`), is the skill's stop: the run parks as `stopped`. `stoppedX`, `stopped2`, `unstopped` or `not stopped` are not. With a change in the worktree, the run parks in its commit step with the reason `the skill stopped with a change in the worktree: <condition>`: Approve publishes the change as it is, a reply goes to the session. A worktree Cleave cannot read counts as no change here;
   - any other outcome with a change in the worktree goes on to the commit, its gates and the PR; with `needs user: yes` you get a note and the run goes on without waiting;
   - any other outcome with no change ends the run as `no_change`; nothing at `worktree_dir` counts as no change, and the message then says `No worktree at <path>.`;
 - anything else is a question: the run parks as `waiting`, except that the stop before code of a manual run of a Cleave skill is first held for its plan review ([Plan review](#plan-review)).
@@ -512,6 +512,7 @@ The first line says what happened and whether you need to do anything now: `wait
 |---|---|---|
 | The session asks | `— waiting for your answer: reply or tap below`, its text, `Notes: <path>`, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
 | The skill stops | `— stopped, waiting for you: <condition>`, its text, the notes path, "Reply to answer, or tap Approve to say ok; Drop ends the run." | Approve, Drop |
+| The skill stops with a change in the worktree | `— stopped, waiting for you: the skill stopped with a change in the worktree: <condition>`, its text, the notes path, "Approve publishes the change as it is; a reply goes to the session; Drop ends the run." | Approve, Drop |
 | Cleave stops the run | `— stopped, waiting for you: <reason>`, the details (a failing gate's output, say), "Approve tries this step again; a reply goes to the session; Drop ends the run." | Approve, Drop |
 | Cleave stops the run in its review step | `— stopped, waiting for you: <reason>`, "Approve or a reply continues the plan review (a reply is not passed to the session); Drop ends the run." See [Plan review](#plan-review) | Approve, Drop |
 | The session wrote code in its answer to a plan review | `— stopped, waiting for you: the session wrote code before the plan was approved`, the review block, its text, the notes path, "Approve publishes the change as it is; a reply goes to the session; Drop ends the run." | Approve, Drop |
@@ -549,7 +550,7 @@ What each state takes:
 | State | Text reply | Approve | Drop |
 |---|---|---|---|
 | `waiting` | resumes the session with your text | sends the session `ok`: it accepts what the session's last message proposed, its recommendations included, and nothing more. The skill's stop before code still comes when you have not yet seen and approved the change's plan; past it, the session decides and records instead of asking | yes |
-| `stopped` | resumes the session with your text | after the skill's own stop, the same `ok` as for `waiting`; after Cleave's stop, continues from the step it stopped at | yes |
+| `stopped` | resumes the session with your text | after the skill's own stop, the same `ok` as for `waiting`; after the skill's stop with a change in the worktree, publishes the change from the commit step; after Cleave's stop, continues from the step it stopped at | yes |
 | `interrupted` | resumes the session with your text | continues the same session at the same step | yes |
 | `no_change` | resumes the session with your text | no | no |
 | `queued`, `deferred` | no | no | yes |
