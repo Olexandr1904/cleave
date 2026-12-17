@@ -45,6 +45,9 @@ def _gate_detail(failures: list[GateResult], redact: Callable[[str], str]) -> st
         # Redact before cutting, so a token straddling the cut cannot leak in part.
         output = redact(f.output_tail).rstrip()
         tail, before = output[-_GATE_TAIL:], output[:-_GATE_TAIL]       # a finding in the tail shows there already
+        if not before.endswith("\n"):
+            # The tail's cut split a line: its start would name a cut line number ("Foo.kt:1" of "Foo.kt:123").
+            before = before.rpartition("\n")[0]
         if len(f.output_tail) >= _OUTPUT_TAIL:
             # The output was cut, most likely mid-line: its first line could name a wrong file.
             before = before.partition("\n")[2]
@@ -231,7 +234,7 @@ class PublishSteps:
         branch, problem = await self._commit_problem(repo, run)
         if problem:
             run.phase = "commit"
-            raise Stop(f"commit check failed: {problem}", relay(text, run.ticket_id))
+            raise Stop(f"commit check failed: {problem}", relay(repo.checkout.redact(text), run.ticket_id))
         run.branch = branch
         self._save(run)  # the gates and the push go by it
 

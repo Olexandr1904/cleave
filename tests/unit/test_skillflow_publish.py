@@ -593,6 +593,15 @@ async def test_a_token_in_a_gates_output_is_masked_in_the_fix_request(tmp_path):
     prompt = rig.llm.calls[2]["prompt"]
     assert "remote https://x:***@github.com" in prompt and TOKEN not in prompt
 
+async def test_a_token_in_a_fix_turns_answer_is_masked_when_the_commit_check_fails(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", f"Tried: remote https://x:{TOKEN}@github.com"],
+                gates={"test": "false"})
+    rig.checkout.states = [("ACME-1-fix", ""), ("ACME-1-fix", "not committed: M a.kt")]
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit", "commit check failed: not committed: M a.kt")
+    assert "Tried: remote https://x:***@github.com" in rig.notifier.sent[-1].text
+    assert all(TOKEN not in m.text for m in rig.notifier.sent)
+
 async def test_approve_on_commit_asks_for_the_commit_again_and_gives_the_rounds_again(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", "Could not commit.", "Committed now.", "Tried.", "Again."],
                 gates={"test": "false"})
@@ -1053,3 +1062,12 @@ async def test_the_cut_first_line_of_a_gates_output_is_not_a_finding(tmp_path):
     await rig.go()
     text = rig.notifier.sent[-1].text
     assert "src/Bar.kt:1:1: y" in text and "o.kt:12:3: x" not in text
+
+async def test_a_finding_line_split_by_the_tails_cut_is_not_listed_with_a_cut_number(tmp_path):
+    # The last 600 characters start inside "src/Foo.kt:123:4": its start, "src/Foo.kt:1", names a wrong line.
+    output = tmp_path / "lint.txt"
+    output.write_text("z" * 1000 + "\nsrc/Foo.kt:1" + "23:4: x [Rule]\n" + "y" * 585 + "\n")
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert "23:4: x [Rule]" in text and "src/Foo.kt:1" not in text
