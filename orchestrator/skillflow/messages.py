@@ -57,9 +57,14 @@ def repo_tag(repo_id: str) -> str:
     return hashlib.sha1(repo_id.encode()).hexdigest()[:8]
 
 
+# Move buttons: two a row (Telegram squeezes a long row's labels unreadably), and the first targets' only.
+MOVES_PER_ROW, MOVES_LIMIT = 2, 6
+
+
 def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) -> list[Button]:
     """The buttons of the run's message for what it `offers` (SkillActions.offers): Approve and Drop, Back to
-    Unsorted on a row of its own, and a Move a repo of `targets` (named by repo_tag) on the row after."""
+    Unsorted on a row of its own, and a Move a repo of the first MOVES_LIMIT `targets` (named by repo_tag), two a row,
+    on the rows after."""
     buttons = []
     if "approve" in offers:
         buttons.append(Button(tr("Approve"), f"sk_ok:{run.id}"))
@@ -68,8 +73,9 @@ def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) ->
     if "unsort" in offers:
         buttons.append(Button(tr("Back to Unsorted"), f"sk_un:{run.id}", row=1))
     if "move" in offers:
-        buttons.extend(Button(tr("Move → {repo}", repo=repo), f"sk_mv:{run.id}:{repo_tag(repo)}", row=2)
-                       for repo in targets)
+        buttons.extend(Button(tr("Move → {repo}", repo=repo), f"sk_mv:{run.id}:{repo_tag(repo)}",
+                              row=2 + n // MOVES_PER_ROW)
+                       for n, repo in enumerate(targets[:MOVES_LIMIT]))
     return buttons
 
 

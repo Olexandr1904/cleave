@@ -44,6 +44,15 @@ def test_run_buttons_for_no_change():
                                                       ("Move → parent", f"sk_mv:r1:{repo_tag('parent')}"),
                                                       ("Move → web", f"sk_mv:r1:{repo_tag('web')}")]
 
+def test_move_buttons_go_two_a_row_and_six_at_most():
+    """Telegram squeezes a long row unreadably: two Move buttons a row, and the first six targets only."""
+    targets = [f"repo{n}" for n in range(1, 8)]
+    buttons = run_buttons(replace(RUN, state="stopped"), ("unsort", "move"), targets)
+    moves = [b for b in buttons if b.action.startswith("sk_mv:")]
+    assert [b.label for b in moves] == [f"Move → repo{n}" for n in range(1, 7)]
+    assert [b.row for b in moves] == [2, 2, 3, 3, 4, 4]
+    assert buttons[0].row == 1
+
 def test_run_buttons_offer_no_move_without_move():
     assert [b.label for b in run_buttons(RUN, ("unsort",), ["parent"])] == ["Back to Unsorted"]
 

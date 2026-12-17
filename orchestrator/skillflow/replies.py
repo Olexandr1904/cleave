@@ -3,7 +3,8 @@ made one compare-and-set on the run.
 
 Approve (the button, or a reply that is an OK word), Drop, Back to Unsorted and Move count only on the run's newest
 message that went out with buttons, and not while a newer one waits in its outbox: an approval binds to what was
-shown. A Move names its repo (repo_tag), which must still be among the run's targets at the tap. Any other reply is
+shown. A Move names its repo (repo_tag), which must still be among the run's targets at the tap (else the answer is
+that the repo cannot take the ticket now). Any other reply is
 new information for the session, taken on any message of the run. Inside a plan review neither reaches the session: its
 stop before code has not reached the operator yet. The runner alone saves run objects and sends outboxes: a
 change here is one SkillStore.claim, so a second tap finds nothing to take, and every answer is one SkillChat.answer,
@@ -40,6 +41,7 @@ _TAPS = {"sk_ok": "approve", "sk_drop": "drop", "sk_un": "unsort", "sk_mv": "mov
 _NOT_KNOWN = N_("This skill run is not known; nothing was done.")
 _UNREADABLE = N_("This skill run cannot be read; nothing was done.")
 _NOT_LATEST = N_("That is not this run's latest message; nothing was done. Use the newest one.")
+_NO_TARGET = N_("That repo cannot take this ticket now; nothing was done.")
 _DEAD_END = N_("Reply to a skill run's own message to act on it; nothing was done.")
 _UNKNOWN_ACTION = N_("Unknown action; nothing was done.")
 # The command handler's answer too, when the daemon has no skill flow at all.
@@ -133,8 +135,9 @@ class SkillReplies:
                 return
             # The repo the button named, among the targets as they are now; never another one.
             target = next((repo for repo in self._actions.targets(run) if repo_tag(repo) == tag), "")
-            if not target:   # no longer a target since the message
-                await self._answer(run, chat_id, message_id, tr(_NOT_LATEST))
+            if not target:   # no longer a target since the message, or a tap on an older message
+                await self._answer(run, chat_id, message_id,
+                                   tr(_NO_TARGET if message_id in run.ask_message_ids else _NOT_LATEST))
                 return
         refusal = self._actions.refusal(run, what, target)
         if refusal is not None:

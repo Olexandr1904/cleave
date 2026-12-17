@@ -28,6 +28,7 @@ T0 = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
 NOW = T0.isoformat()
 CHAT = "-100"
 NOT_LATEST = "ACME-1 · That is not this run's latest message; nothing was done. Use the newest one."
+NO_TARGET = "ACME-1 · That repo cannot take this ticket now; nothing was done."
 
 
 @dataclass
@@ -769,16 +770,26 @@ async def test_tap_move_to_a_repo_paused_since_does_nothing(tmp_path):
     action, target = _move_tap(run, "parent")
     moves.target_list = ["web"]                  # parent paused since the message
     await rig.replies.handle_callback(action, target, CHAT, rig.message_id)
-    assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NOT_LATEST
+    assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NO_TARGET
 
 
 @pytest.mark.parametrize("tag", ["", "0", "x"])
-async def test_tap_move_with_no_repo_of_the_targets_answers_not_latest(tmp_path, tag):
+async def test_tap_move_with_no_repo_of_the_targets_answers_no_target(tmp_path, tag):
     moves = FakeMoves()
     rig = Rig(tmp_path, moves=moves)
     run = rig.parked("stopped")
     await rig.replies.handle_callback("sk_mv", f"{run.id}:{tag}", CHAT, rig.message_id)
-    assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NOT_LATEST
+    assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NO_TARGET
+
+
+async def test_tap_move_to_a_repo_gone_on_an_older_message_answers_not_latest(tmp_path):
+    moves = FakeMoves()
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("stopped")
+    old = rig.message_id
+    rig.shown(run.id)
+    await rig.replies.handle_callback("sk_mv", f"{run.id}:x", CHAT, old)
+    assert moves.calls == [] and rig.answers[-1] == NOT_LATEST
 
 
 @pytest.mark.parametrize("action, target", [("sk_un", "{id}"), ("sk_mv", "{id}:%s" % repo_tag("parent"))])
