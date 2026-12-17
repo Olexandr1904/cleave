@@ -54,6 +54,7 @@ def create_app(
     run_actions: Any | None = None,
     run_take: Any | None = None,
     run_take_assigned: Any | None = None,
+    run_assigned: Any | None = None,
     open_runs: Callable[[], list] | None = None,
     setup: Any | None = None,
     restart_routes: list | None = None,
@@ -190,7 +191,7 @@ def create_app(
 
     if runs is not None:
         from dashboard.runs_api import build_run_routes
-        routes.extend(build_run_routes(runs, run_actions, run_take, run_take_assigned))
+        routes.extend(build_run_routes(runs, run_actions, run_take, run_take_assigned, run_assigned))
 
     if setup is not None:
         from dashboard.setup_api import build_setup_routes

@@ -19,7 +19,7 @@ SCOPE = "acme/app"
 CARD_KEYS = {
     "id", "scope", "ticket_id", "summary", "ticket_url", "skill", "state", "phase", "column", "waits_for", "since",
     "version", "reason", "outcome", "retry_at", "review_step", "sending", "pr_number",
-    "pr_url", "pr_in_reviews", "offers", "has_text",
+    "pr_url", "pr_in_reviews", "offers", "has_text", "targets",
 }
 DETAIL_KEYS = {"text", "shown_at", "model", "turns", "tokens_in", "tokens_out", "started_at", "notes_dir"}
 
@@ -218,10 +218,10 @@ def test_overview_lists_each_projects_todo_in_order_with_its_read(store, conn):
             {"key": "ACME-2", "url": "https://a.example/ACME-2", "summary": "Two", "status": "Open", "priority": "",
              "issue_type": "Task", "offers": ["app", "web"], "blocked": ""},
             {"key": "ACME-1", "url": "", "summary": "One", "status": "Reopened", "priority": "Low",
-             "issue_type": "Bug", "offers": [], "blocked": "web"}]},
+             "issue_type": "Bug", "offers": [], "blocked": "web"}], "hidden": []},
         {"project": "octo", "read_at": NOW, "error": "", "cards": [
             {"key": "OCTO-1", "url": "https://o.example/OCTO-1", "summary": "Fix", "status": "Open",
-             "priority": "High", "issue_type": "Bug", "offers": ["app"], "blocked": ""}]},
+             "priority": "High", "issue_type": "Bug", "offers": ["app"], "blocked": ""}], "hidden": []},
     ]
 
 
@@ -243,3 +243,30 @@ def test_a_run_stored_as_compared_draws_like_any_pr_open_run(board, store):
     strip = lambda card: {k: v for k, v in card.items() if k not in ("id", "ticket_id", "ticket_url", "summary", "notes_dir")}
     assert strip(board.card(old.id)) == strip(board.card(new.id))
     assert "compared" not in board.card(old.id) and "comparison" not in board.card(old.id)
+
+
+def test_card_has_targets(store):
+    class Moves:
+        def targets(self, run):
+            return ["web", "api"]
+
+        def knows(self, run):
+            return True
+
+    run = run_in(store, "waiting")
+    plain = RunsBoard(store, SkillActions(store, Chat(), lambda: None, now=lambda: T0), now=lambda: T0)
+    assert plain.card(run.id)["targets"] == []
+    moved = RunsBoard(store, SkillActions(store, Chat(), lambda: None, now=lambda: T0, moves=Moves()), now=lambda: T0)
+    assert moved.card(run.id)["targets"] == ["web", "api"]
+
+
+def test_todo_lists_hidden(store, conn):
+    assigned = AssignedStore(conn)
+    assigned.replace("acme", [AssignedTicket("ACME-1", "One", "Open", "", "", "https://a.example/ACME-1", (), ("app",)),
+                              AssignedTicket("ACME-2", "Two", "Reopened", "", "", "", (), ("app",))], NOW)
+    assert assigned.hide("acme", "ACME-2", NOW)
+    actions = SkillActions(store, Chat(), lambda: None, now=lambda: T0)
+    board = RunsBoard(store, actions, assigned=assigned, now=lambda: T0)
+    project = board.overview()["todo"][0]
+    assert [c["key"] for c in project["cards"]] == ["ACME-1"]
+    assert project["hidden"] == [{"key": "ACME-2", "url": "", "summary": "Two", "status": "Reopened"}]

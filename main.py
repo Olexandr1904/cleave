@@ -1122,9 +1122,25 @@ def main(argv: list[str] | None = None) -> int:
         )
         # The runs /status counts: every one not ended, a run with a PR among them.
         open_runs = partial(skill_store.in_states, tuple(s for s in RUN_STATES if s not in ENDED_STATES))
+        # The dashboard's board of the runs, and its take of tickets by key: built here, not with
+        # Telegram's command handler, so a daemon whose notifier is not Telegram's has them too.
+        board_take = _board_take(
+            skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
+            runs=skill_store,
+        )
+        # Back to Unsorted and Move write to the trackers and take through the board's take: only where that exists.
+        skill_moves = None
+        if board_take is not None:
+            from orchestrator.skillflow.moves import TicketMoves
+
+            skill_moves = TicketMoves(
+                projects, serving.tracker_for, skill_store, board_take, served=served_scopes,
+                is_running=_tickets_running(switches), runs_dir=skill_runs,
+            )
         # The rules of a run's actions, one for Telegram's replies and the dashboard's board.
         skill_actions = SkillActions(
             skill_store, skill_chat, skill_runner.wake, language_of=_scope_language,
+            moves=skill_moves,
         )
         # What a run's message's buttons offer: the runner is built before the actions.
         skill_runner.set_actions(skill_actions)
@@ -1134,12 +1150,6 @@ def main(argv: list[str] | None = None) -> int:
             language_of=lambda scope, chat_id: (
                 _scope_language(scope) if scope else chat_language(global_config, projects, chat_id)
             ),
-        )
-        # The dashboard's board of the runs, and its take of tickets by key: built here, not with
-        # Telegram's command handler, so a daemon whose notifier is not Telegram's has them too.
-        board_take = _board_take(
-            skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
-            runs=skill_store,
         )
         # The To do column (the operator's assigned tickets Cleave does not take): read by its poll
         # (built with the label scan, below), taken through the board's take, so only where that take exists.
@@ -1362,6 +1372,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_actions=skill_actions,
                 run_take=board_take,
                 run_take_assigned=assigned_take,
+                run_assigned=assigned_store,
                 open_runs=open_runs,
                 allowed_networks=global_config.dashboard.allowed_networks,
                 allowed_hosts=global_config.dashboard.allowed_hosts,

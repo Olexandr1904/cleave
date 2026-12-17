@@ -10,7 +10,7 @@ from dashboard.event_store import EventStore
 from dashboard.events import EventBus
 from dashboard.web import create_app
 from orchestrator.reviewer.db import connect
-from orchestrator.skillflow.actions import SkillActions, version_of
+from orchestrator.skillflow.actions import Outcome, SkillActions, version_of
 from orchestrator.skillflow.assigned import TakeAnswer
 from orchestrator.skillflow.runs_board import RunsBoard
 from orchestrator.skillflow.store import SkillStore
@@ -417,3 +417,63 @@ def test_take_assigned_needs_project_key_and_repo(client_with_take, take_assigne
 def test_take_assigned_is_absent_without_its_take(client):
     r = client.post("/api/runs/take-assigned", json={"project": "acme", "key": "ACME-1", "repo": "app"})
     assert r.status_code == 404
+
+
+class FakeStore:
+    def __init__(self):
+        self.calls = []
+        self.listed = {("acme", "ACME-1")}
+
+    def hide(self, project, key, now):
+        self.calls.append(("hide", project, key))
+        return (project, key) in self.listed
+
+    def unhide(self, project, key):
+        self.calls.append(("unhide", project, key))
+        return (project, key) in self.listed
+
+
+def test_act_move_needs_repo(client, store):
+    run = waiting_run(store)
+    for extra in ({}, {"repo": 3}, {"repo": ""}):
+        r = press(client, run, "move", **extra)
+        assert r.status_code == 400 and r.json()["error"]
+
+
+def test_act_move_passes_target(events, board, store):
+    class Actions:
+        def __init__(self):
+            self.calls = []
+
+        async def act(self, run_id, what, *, text="", version=None, target=""):
+            self.calls.append((what, target))
+            return Outcome(False, "not_known")
+
+    actions = Actions()
+    client = TestClient(create_app(EventBus(), events, runs=board, run_actions=actions))
+    run = waiting_run(store)
+    press(client, run, "move", repo="web")
+    press(client, run, "unsort")
+    assert actions.calls == [("move", "web"), ("unsort", "")]
+
+
+def test_hide_and_unhide_routes(events, board, actions, caplog):
+    assigned = FakeStore()
+    client = TestClient(create_app(EventBus(), events, runs=board, run_actions=actions, run_assigned=assigned))
+    body = {"project": "acme", "key": "ACME-1"}
+    with caplog.at_level(logging.INFO, logger="dashboard.runs_api"):
+        assert client.post("/api/runs/hide", json=body).json() == {"state": "done", "text": "Hidden."}
+        assert client.post("/api/runs/hide", json={"project": "acme", "key": "ACME-2"}).json() == {
+            "state": "refused", "text": "Not in the To do list of acme."}
+        assert client.post("/api/runs/unhide", json=body).json() == {
+            "state": "done", "text": "Back in Unsorted after the next read."}
+        assert client.post("/api/runs/unhide", json={"project": "acme", "key": "ACME-2"}).json() == {
+            "state": "refused", "text": "Not hidden."}
+    assert "Dashboard hide acme ACME-1: done" in caplog.text
+    for path, bad in (("hide", {"project": "acme", "key": "nope"}), ("unhide", {"key": "ACME-1"}),
+                      ("hide", {"project": "", "key": "ACME-1"})):
+        assert client.post(f"/api/runs/{path}", json=bad).status_code == 400
+
+
+def test_hide_routes_are_absent_without_a_store(client):
+    assert client.post("/api/runs/hide", json={"project": "acme", "key": "ACME-1"}).status_code in (404, 405)

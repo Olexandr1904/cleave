@@ -66,8 +66,11 @@ class RunsBoard:
             cards = [{"key": t.key, "url": t.url, "summary": t.summary, "status": t.status, "priority": t.priority,
                       "issue_type": t.issue_type, "offers": list(t.offers), "blocked": t.blocked}
                      for t in self._assigned.listed(project) if (project, t.key) not in active]
+            # Hidden from Unsorted by the operator: shown apart, to be put back.
+            hidden = [{"key": t.key, "url": t.url, "summary": t.summary, "status": t.status}
+                      for t in self._assigned.hidden(project)]
             todo.append({"project": project, "read_at": read.read_at if read else "",
-                         "error": read.error if read else "", "cards": cards})
+                         "error": read.error if read else "", "cards": cards, "hidden": hidden})
         return todo
 
     def card(self, run_id: str) -> dict | None:
@@ -99,6 +102,7 @@ class RunsBoard:
             "sending": any(entry.get("card", True) for entry in run.outbox),
             "pr_number": run.pr_number, "pr_url": run.pr_url, "pr_in_reviews": self._in_reviews(run.scope),
             "offers": offers, "has_text": bool(run.shown.get("text")),
+            "targets": self._actions.targets(run),
         }
 
     def _built(self, run: SkillRun, build: Callable[[SkillRun], dict]) -> dict | None:

@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from dashboard.reviews_api import _body
+from orchestrator.reviewer.service import utcnow
 from orchestrator.skillflow.actions import outcome_text
 from orchestrator.skillflow.runs_board import TAKE_KEY
 from orchestrator.tg_i18n import ENGLISH, telegram_language
@@ -21,7 +22,8 @@ from orchestrator.tg_i18n import ENGLISH, telegram_language
 logger = logging.getLogger(__name__)
 
 # A card's button names, and the layer's name of each: the reply box is the layer's typed text.
-_PRESSES = {"approve": "approve", "drop": "drop", "reply": "text", "close": "close"}
+_PRESSES = {"approve": "approve", "drop": "drop", "reply": "text", "close": "close",
+           "unsort": "unsort", "move": "move"}
 _REPLY_LIMIT = 4000   # Telegram's message limit: a reply typed there is never longer
 _MAX_KEYS = 20
 # A run's id (SkillStore.add_run: 12 lowercase hex characters); anything else is no run's, and never reaches a log.
@@ -30,7 +32,7 @@ _RUN_ID = re.compile(r"[0-9a-f]{1,32}")
 
 def build_run_routes(board: Any, actions: Any,
                      take: Callable[..., Awaitable[dict[str, list[str]]]] | None = None,
-                     take_assigned: Any | None = None) -> list[Route]:
+                     take_assigned: Any | None = None, assigned: Any | None = None) -> list[Route]:
     async def get_runs(request: Request) -> JSONResponse:
         return JSONResponse(board.overview(request.query_params.get("older") == "1"))
 
@@ -48,15 +50,19 @@ def build_run_routes(board: Any, actions: Any,
         run_id, pressed, version, text = body.get("id"), body.get("what"), body.get("version"), body.get("text")
         if not (isinstance(run_id, str) and _RUN_ID.fullmatch(run_id) and isinstance(pressed, str)
                 and pressed in _PRESSES and isinstance(version, str)):
-            return JSONResponse({"error": "a press needs the run's id, what (approve, drop, reply or close) and the"
-                                          " card's version"}, status_code=400)
+            return JSONResponse({"error": "a press needs the run's id, what (approve, drop, reply, close, unsort or"
+                                          " move) and the card's version"}, status_code=400)
         if pressed == "reply":
             if not isinstance(text, str) or not text.strip():
                 return JSONResponse({"error": "a reply needs a text"}, status_code=400)
             if len(text) > _REPLY_LIMIT:
                 return JSONResponse({"error": f"a reply is at most {_REPLY_LIMIT} characters"}, status_code=400)
+        repo = body.get("repo")
+        if pressed == "move" and not (isinstance(repo, str) and repo):
+            return JSONResponse({"error": "a move needs the repo to move the ticket to"}, status_code=400)
         what = _PRESSES[pressed]
-        outcome = await actions.act(run_id, what, text=text if what == "text" else "", version=version)
+        outcome = await actions.act(run_id, what, text=text if what == "text" else "", version=version,
+                                    target=repo if what == "move" else "")
         with telegram_language(ENGLISH):
             answer = outcome_text(outcome)
         try:
@@ -112,6 +118,29 @@ def build_run_routes(board: Any, actions: Any,
             return JSONResponse({"error": f"{key} is not in the To do list of {project}."}, status_code=400)
         return JSONResponse({"state": answer.state, "text": answer.text})
 
+    async def hide_or_unhide(request: Request, hide: bool) -> JSONResponse:
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        project, key = body.get("project"), body.get("key")
+        if not (isinstance(project, str) and project and isinstance(key, str) and TAKE_KEY.fullmatch(key)):
+            return JSONResponse({"error": "needs the project and the ticket's key (as ACME-1)"}, status_code=400)
+        if hide:
+            done = assigned.hide(project, key, utcnow().isoformat())
+            text = "Hidden." if done else f"Not in the To do list of {project}."
+        else:
+            done = assigned.unhide(project, key)
+            text = "Back in Unsorted after the next read." if done else "Not hidden."
+        logger.info("Dashboard %s %s %s: %s", "hide" if hide else "unhide", project, key,
+                    "done" if done else "refused")
+        return JSONResponse({"state": "done" if done else "refused", "text": text})
+
+    async def hide(request: Request) -> JSONResponse:
+        return await hide_or_unhide(request, True)
+
+    async def unhide(request: Request) -> JSONResponse:
+        return await hide_or_unhide(request, False)
+
     routes = [
         Route("/api/runs", get_runs, methods=["GET"]),
         Route("/api/runs/run", get_run, methods=["GET"]),
@@ -121,4 +150,7 @@ def build_run_routes(board: Any, actions: Any,
         routes.append(Route("/api/runs/take", take_keys, methods=["POST"]))
     if take_assigned is not None:
         routes.append(Route("/api/runs/take-assigned", take_from_todo, methods=["POST"]))
+    if assigned is not None:
+        routes.append(Route("/api/runs/hide", hide, methods=["POST"]))
+        routes.append(Route("/api/runs/unhide", unhide, methods=["POST"]))
     return routes
