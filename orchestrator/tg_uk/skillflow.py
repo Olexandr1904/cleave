@@ -151,6 +151,19 @@ TEXTS: dict[str, str] = {
         'Трекер: коментар "PR opened" з тим, що робить PR, зроблено; статус залишено як є: skill зупинився'
         " ({condition}).",
     "Suggested ticket update (make it by hand):": "Пропоноване оновлення тікета (зробіть вручну):",
+    "{header} — PR opened, ticket update left to you: {url}":
+        "{header} — PR відкрито, оновлення тікета за вами: {url}",
+    "Tracker: the status is left as it is: the skill stopped ({condition}).":
+        "Трекер: статус залишено як є: skill зупинився ({condition}).",
+    "The suggested ticket update could not be read.": "Пропоноване оновлення тікета не вдалося прочитати.",
+    'Check the ticket and make the "PR opened" comment, with ticket-comment.md from the notes, only if it is missing;'
+    " leave the status: the PR is not the whole ticket.":
+        'Перевірте тікет і зробіть коментар "PR opened" з ticket-comment.md із теки нотаток, лише якщо його бракує;'
+        " статус не змінюйте: PR — не весь тікет.",
+    'Make the "PR opened" comment by hand, with ticket-comment.md from the notes, and leave the status: the PR is not'
+    " the whole ticket. Cleave does not try it again.":
+        'Зробіть коментар "PR opened" вручну з ticket-comment.md із теки нотаток, а статус не змінюйте: PR — не весь'
+        " тікет. Cleave його не повторює.",
 }
 
 NOUNS: dict[str, tuple[str, str, str]] = {}

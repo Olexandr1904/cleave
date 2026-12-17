@@ -15,7 +15,7 @@ from integrations.base.notifier import Button
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.planreview import Answer
-from orchestrator.skillflow.status import split_status_line
+from orchestrator.skillflow.status import is_stop_outcome, split_status_line
 from orchestrator.tg_i18n import N_, count, model_text, tr
 
 # Characters of the skill's text a message relays: a long report would otherwise take many Telegram parts, and the
@@ -169,30 +169,44 @@ def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | N
     """The run is final. `tracker`: None with no tracker, [] when every
     write was made, else one line per write that was not, which is never tried again and so the operator's to make.
     `cut`: a restart cut the writes (`tracker` says so), so any of them may have landed. `reviewed`: reviewer mode is
-    on for the repo. `update`: for a run published from the skill's stop, which moves no status, the ticket update
-    the session suggests, masked and cut."""
+    on for the repo. A run published from the skill's stop (its outcome is the skill's stop) moved no status, and its
+    ticket's update is the operator's: `update` is the one the session suggests, masked and cut; "" when it could not
+    be read."""
     results = ", ".join(f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
     gates_line = tr("Gates: {results}", results=results or tr("none configured"))
+    stop, condition = is_stop_outcome(run.outcome), stop_condition(run.outcome)
     if tracker:
         first = tr("{header} — PR opened, tracker writes left to you: {url}", header=header(run), url=run.pr_url)
         writes = [tr("Tracker: {problem}", problem=problem) for problem in tracker]
+        if stop:
+            writes.append(tr("Tracker: the status is left as it is: the skill stopped ({condition}).",
+                             condition=condition))
+    elif stop:
+        first = tr("{header} — PR opened, ticket update left to you: {url}", header=header(run), url=run.pr_url)
+        writes = [tr("Tracker: none configured.") if tracker is None
+                  else tr('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it'
+                          " is: the skill stopped ({condition}).", condition=condition)]
     else:
         first = tr("{header} — PR opened, nothing to do now: {url}", header=header(run), url=run.pr_url)
-        if tracker is None:
-            writes = [tr("Tracker: none configured.")]
-        elif update:
-            writes = [tr('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it'
-                         " is: the skill stopped ({condition}).", condition=stop_condition(run.outcome))]
-        else:
-            writes = [tr('Tracker: the "PR opened" comment and the move to review are made.')]
-    if update:
-        writes += [tr("Suggested ticket update (make it by hand):"), model_text(update)]
+        writes = [tr("Tracker: none configured.") if tracker is None
+                  else tr('Tracker: the "PR opened" comment and the move to review are made.')]
+    if stop:
+        writes += ([tr("Suggested ticket update (make it by hand):"), model_text(update)] if update
+                   else [tr("The suggested ticket update could not be read.")])
     after = (tr("Next: reviewer mode takes the PR from here; its turns come to the reviewer chat.") if reviewed
              else tr("Cleave answers no review comments on this PR."))
+    # A published stop's only write is the comment: a status move asked for here would tell the ticket's readers
+    # that the PR is the whole ticket.
     if cut:     # making them all again would duplicate the ones that landed
-        last = tr("Check the ticket and make only the write that is missing: Cleave does not try them again.")
+        last = (tr('Check the ticket and make the "PR opened" comment, with ticket-comment.md from the notes, only if'
+                   " it is missing; leave the status: the PR is not the whole ticket.") if stop
+                else tr("Check the ticket and make only the write that is missing: Cleave does not try them again."))
+    elif tracker:
+        last = (tr('Make the "PR opened" comment by hand, with ticket-comment.md from the notes, and leave the'
+                   " status: the PR is not the whole ticket. Cleave does not try it again.") if stop
+                else tr("Make the failed tracker writes by hand: Cleave does not try them again."))
     else:
-        last = tr("Make the failed tracker writes by hand: Cleave does not try them again.") if tracker else ""
+        last = ""
     lines = [first, run.status_line, gates_line, *writes, after, last]
     return "\n".join(line for line in lines if line)
 

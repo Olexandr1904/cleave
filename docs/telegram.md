@@ -290,13 +290,14 @@ When a PR leaves the board, the reviewer reads its state on GitHub. A PR closed 
 
 **Shrinking.** A threads, findings or re-check message with nothing left to press but **Diff** (the fix pushed, every reply posted), and any job message whose job takes no command any more (superseded or stale), shrinks to its first two lines and the PR's link, with its footer. A job the poll finds superseded or stale does not shrink its message by itself: the message keeps its buttons until your next post or push on it, which is refused, and shrinks then. A posted review stays whole: it still takes `post 4`, `text 4` and `fix`, until the PR's next job message replaces it (above).
 
-**Skill runs.** A run's messages are the live message of its ticket, then of its PR ([skill-flow.md](skill-flow.md#messages)): each replaces the run's previous one, an answer to a tap or a reply is a line of its log, and after **Approve** or a reply the message keeps **Drop** while the run can still be dropped. The PR message replaces the run's last message, and, when the reviewer chat is the run's chat, the reviewer's first message for the PR replaces the PR message, the log carried over. A PR message that leaves tracker writes to you is not live (below): it replaces nothing, and nothing replaces it.
+**Skill runs.** A run's messages are the live message of its ticket, then of its PR ([skill-flow.md](skill-flow.md#messages)): each replaces the run's previous one, an answer to a tap or a reply is a line of its log, and after **Approve** or a reply the message keeps **Drop** while the run can still be dropped. The PR message replaces the run's last message, and, when the reviewer chat is the run's chat, the reviewer's first message for the PR replaces the PR message, the log carried over. A PR message that leaves tracker writes or a ticket update to you is not live (below): it replaces nothing, and nothing replaces it.
 
 **Never live.** These are ordinary messages, sent as before, and nothing replaces or edits them:
 
 - the command answers (`/status`, the switch commands);
 - a skill run's result note (`Cleave publishes it now …`), its `worktree left at` line and its `deferred until` line;
 - a skill run's PR message that leaves tracker writes to you (`PR opened, tracker writes left to you`, also when a restart cut them): the reviewer's first message for the PR would otherwise delete the only notice of writes only you can make;
+- a skill run's PR message when the run was published from the skill's stop (`PR opened, ticket update left to you`): it carries the ticket update you are to make;
 - the reviewer's other lines: a failed or deferred job, a large PR, a missing process document, the login line, the changed Prepare section, an edit's or a draft's result;
 - the lines of posts a restart interrupted ([After a restart](#after-a-restart)): nobody pressed anything, and they ask you to check the PR;
 - an answer of several lines, of more than 200 characters, or that the message cannot show whole.

@@ -1097,13 +1097,18 @@ def writes_ticket_files(rig, comment=COMMENT, update=UPDATE):
                                          ticket_file(rig, "ticket-update.md", update)))
 
 
-async def approve_a_stop_with_a_change(rig):
-    """The skill stops with a change in the worktree; Approve on that park runs the publish steps."""
+async def approve_the_stop(rig):
+    """The skill stops with a change in the worktree, and Approve on that park queues the publish steps."""
     from orchestrator.skillflow.replies import SkillReplies
     replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
     run = await rig.go()
     assert (run.state, run.phase) == ("stopped", "commit")
     await replies.handle_callback("sk_ok", run.id, run.chat_id, rig.notifier.sent[-1].message_id)
+
+
+async def approve_a_stop_with_a_change(rig):
+    """The skill stops with a change in the worktree; Approve on that park runs the publish steps."""
+    await approve_the_stop(rig)
     return await rig.go()
 
 
@@ -1150,6 +1155,7 @@ async def test_a_fixed_run_is_asked_for_no_ticket_comment_or_update(tmp_path):
 # --- a published skill stop: the status is left, the ticket gets what the PR does, the operator its update ---
 
 SUGGESTED = f"Suggested ticket update (make it by hand):\n{UPDATE}"
+STATUS_LEFT = "Tracker: the status is left as it is: the skill stopped (too-large)."
 
 
 async def test_a_published_stop_leaves_the_status_and_comments_what_the_pr_does(tmp_path):
@@ -1158,7 +1164,7 @@ async def test_a_published_stop_leaves_the_status_and_comments_what_the_pr_does(
     run = await approve_a_stop_with_a_change(rig)
     assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}\n\n{COMMENT}")])
     text = rig.notifier.sent[-1].text
-    assert SUGGESTED in text and "PR opened, nothing to do now: " + PR_URL in text
+    assert SUGGESTED in text and "PR opened, ticket update left to you: " + PR_URL in text
     assert ('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
             " stopped (too-large).") in text
 
@@ -1196,8 +1202,9 @@ async def test_a_published_stops_failed_comment_is_left_to_you_and_nothing_is_mo
     text = rig.notifier.sent[-1].text
     assert (run.state, rig.tracker.transitions) == ("pr_open", [])
     assert "PR opened, tracker writes left to you: " + PR_URL in text
-    assert f'Tracker: "PR opened" comment failed: RuntimeError\n{SUGGESTED}' in text
-    assert text.endswith("\nMake the failed tracker writes by hand: Cleave does not try them again.")
+    assert f'Tracker: "PR opened" comment failed: RuntimeError\n{STATUS_LEFT}\n{SUGGESTED}' in text
+    assert text.endswith('\nMake the "PR opened" comment by hand, with ticket-comment.md from the notes, and leave the'
+                         " status: the PR is not the whole ticket. Cleave does not try it again.")
 
 async def test_a_stale_tickets_comment_and_update_never_pass_the_commit_check(tmp_path):
     # An earlier run of the ticket left both, the update as a symlink; this commit turn writes only the description.
@@ -1225,3 +1232,54 @@ async def test_a_ticket_file_swapped_for_a_symlink_after_the_check_publishes_not
     run = await approve_a_stop_with_a_change(rig)
     assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}")])
     assert all(TOKEN not in m.text and UPDATE not in m.text for m in rig.notifier.sent)
+
+async def test_a_published_stops_writes_cut_by_a_restart_ask_for_the_comment_only(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+
+    async def cut(ticket_id, text):                       # the daemon stops while the tracker writes
+        raise asyncio.CancelledError()
+
+    rig.tracker.add_comment = cut
+    await approve_the_stop(rig)
+    run = rig.runner.next_run()
+    with pytest.raises(asyncio.CancelledError):
+        await rig.runner.run_job(run)
+    await rig.runner.start()
+    rig.store.claim(run.id, ("interrupted",), NOW, "queued")                # Approve
+    run = await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert (run.state, rig.tracker.transitions) == ("pr_open", [])
+    assert ("Tracker: the writes were cut by a restart; check the ticket\n"
+            f"{STATUS_LEFT}\n{SUGGESTED}\n") in text
+    assert text.endswith('\nCheck the ticket and make the "PR opened" comment, with ticket-comment.md from the notes,'
+                         " only if it is missing; leave the status: the PR is not the whole ticket.")
+
+@pytest.mark.parametrize("gone", [
+    lambda rig: (rig.notes / "ticket-update.md").unlink(),
+    lambda rig: ((rig.notes / "ticket-update.md").unlink(), _symlinked(rig, "ticket-update.md")),
+], ids=["removed", "symlinked"])
+async def test_an_update_unreadable_when_the_message_is_built_is_said_so_and_no_move_is_claimed(tmp_path, gone):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+    push = rig.checkout.push
+
+    async def then_gone(*args, **kwargs):   # a hand takes the update away while the push runs, after its commit check
+        gone(rig)
+        return await push(*args, **kwargs)
+
+    rig.checkout.push = then_gone
+    run = await approve_a_stop_with_a_change(rig)
+    text = rig.notifier.sent[-1].text
+    assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}\n\n{COMMENT}")])
+    assert "\nThe suggested ticket update could not be read.\n" in text and "move to review" not in text
+    assert "PR opened, ticket update left to you: " + PR_URL in text and TOKEN not in text
+
+async def test_a_published_stops_pr_message_is_no_live_message(tmp_path):
+    """The reviewer's first message for the PR replaces its live message: the ticket update left to you would go
+    with it."""
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"}, standalone=True, live=True)
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    assert run.state == "pr_open" and "PR opened, ticket update left to you" in rig.notifier.sent[-1].text
+    assert rig.live.row(CHAT_ID, "acme/app#5") is None

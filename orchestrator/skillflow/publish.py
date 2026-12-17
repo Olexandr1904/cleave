@@ -210,14 +210,15 @@ class PublishSteps:
         gates = passed if passed is not None else [GateResult(name, command, 0, True, "")
                                                     for name, command in commands.items()]
         tracker, cut = await self._tracker_writes(repo, run)
-        update = self._ticket_note(repo, run, TICKET_UPDATE_FILE) if is_stop_outcome(run.outcome) else ""
+        stop = is_stop_outcome(run.outcome)
+        update = self._ticket_note(repo, run, TICKET_UPDATE_FILE) if stop else ""
         # Nothing keeps the worktree once the PR stands: the sweep removes it.
         run.released = True
-        # Writes left to the operator make it no live message: the reviewer's first message for the
-        # PR would delete their only notice.
+        # Writes left to the operator, or a published stop's ticket update, make it no live message: the reviewer's
+        # first message for the PR would delete their only notice.
         await self._park(run, "pr_open", "", lambda r: pr_message(r, gates, tracker=tracker, cut=cut,
                                                                   reviewed=repo.reviewed, update=update),
-                         live=not (tracker or cut))
+                         live=not (tracker or cut or stop))
 
     async def _tracker_writes(self, repo: SkillRepo, run: SkillRun) -> tuple[list[str] | None, bool]:
         """A run's tracker writes for its PR, made once: pr_message's `tracker` lines and `cut`. They are

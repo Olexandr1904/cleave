@@ -42,10 +42,11 @@ def test_stop_messages():
     assert "Approve tries this step again" in cleave_stop_message(RUN)
 
 def test_pr_message():
-    text = pr_message(RUN, [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 0, True, "")])
+    run = replace(RUN, outcome="fixed")
+    text = pr_message(run, [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 0, True, "")])
     assert "— PR opened, nothing to do now: https://github.com/acme/app/pull/5" in text
     assert "ACME-1 | fixed | needs user: no" in text and "Gates: test ok, lint ok" in text
-    assert "Gates: none configured" in pr_message(RUN, [])
+    assert "Gates: none configured" in pr_message(run, [])
 
 def test_relay_cuts_a_long_text():
     text = relay("x" * 20000, "ACME-1")
@@ -97,7 +98,7 @@ def test_a_long_stop_condition_is_cut_in_the_reason_of_a_stop_with_a_change():
     (interrupted_message(RUN),
      "ACME-1 · skill run (fix-this) — interrupted by a restart at the push step; waiting for you",
      "Approve continues it; Drop ends it."),
-    (pr_message(RUN, []),
+    (pr_message(replace(RUN, outcome="fixed"), []),
      "ACME-1 · skill run (fix-this) — PR opened, nothing to do now: https://github.com/acme/app/pull/5",
      "Cleave answers no review comments on this PR."),
     (deferred_line(replace(RUN, retry_at="2026-11-16T15:30:00+00:00", reason="usage limit reached")),
@@ -243,7 +244,7 @@ def test_buttons_are_translated(catalogue_uk):
 
 # --- a standalone run: made with no staged side, so no comparison message comes ---
 
-STANDALONE = replace(RUN, standalone=True)
+STANDALONE = replace(RUN, standalone=True, outcome="fixed")
 GATES = [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 1, False, "")]
 PROBLEMS = ["move to In Review failed: HTTPError", '"PR opened" comment failed: TimeoutError']
 FIRST = "ACME-1 · skill run (fix-this) —"
@@ -255,7 +256,7 @@ def test_a_run_stored_as_compared_gets_a_standalone_runs_messages():
     for build in (lambda r: result_note(replace(r, outcome="fixed"), "The report.", NOTES),
                   lambda r: no_change_message(replace(r, outcome="no app fix"), "The report.", NOTES),
                   lambda r: failed_line(replace(r, reason="internal error: KeyError")),
-                  lambda r: pr_message(r, GATES, tracker=PROBLEMS, reviewed=True)):
+                  lambda r: pr_message(replace(r, outcome="fixed"), GATES, tracker=PROBLEMS, reviewed=True)):
         assert build(RUN) == build(STANDALONE)
 
 
@@ -327,42 +328,53 @@ def test_a_standalone_pr_message_after_writes_a_restart_cut():
         "Check the ticket and make only the write that is missing: Cleave does not try them again.")
 
 
-# --- a run published from the skill's stop: the status is left, and the ticket's update is suggested ---
+# --- a run published from the skill's stop: the status is left, and the ticket's update is left to the operator ---
 
 STOPPED = replace(STANDALONE, outcome="stopped: too-large", status_line="ACME-1 | stopped: too-large | needs user: yes")
 UPDATE = 'Rename the ticket to "Measure …".'
+UPDATE_LEFT = f"{FIRST} PR opened, ticket update left to you: {PR}"
+WRITES_LEFT = f"{FIRST} PR opened, tracker writes left to you: {PR}"
+ABOVE = f"{STOPPED.status_line}\nGates: test ok, lint exit 1"
 LEFT = ('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
         " stopped (too-large).")
+STATUS_LEFT = "Tracker: the status is left as it is: the skill stopped (too-large)."
 SUGGESTED = f"Suggested ticket update (make it by hand):\n{UPDATE}"
+UNREAD = "The suggested ticket update could not be read."
+NO_REVIEW = "Cleave answers no review comments on this PR."
+COMMENT_BY_HAND = ('Make the "PR opened" comment by hand, with ticket-comment.md from the notes, and leave the status:'
+                   " the PR is not the whole ticket. Cleave does not try it again.")
+COMMENT_IF_MISSING = ('Check the ticket and make the "PR opened" comment, with ticket-comment.md from the notes, only if'
+                      " it is missing; leave the status: the PR is not the whole ticket.")
+STOP_CASES = [
+    ([], False, UPDATE, f"{UPDATE_LEFT}\n{ABOVE}\n{LEFT}\n{SUGGESTED}\n{NO_REVIEW}"),
+    (None, False, UPDATE, f"{UPDATE_LEFT}\n{ABOVE}\nTracker: none configured.\n{SUGGESTED}\n{NO_REVIEW}"),
+    (PROBLEMS[1:], False, UPDATE,
+     f'{WRITES_LEFT}\n{ABOVE}\nTracker: "PR opened" comment failed: TimeoutError\n{STATUS_LEFT}\n{SUGGESTED}\n'
+     f"{NO_REVIEW}\n{COMMENT_BY_HAND}"),
+    ([CUT_WRITES], True, UPDATE,
+     f"{WRITES_LEFT}\n{ABOVE}\nTracker: {CUT_WRITES}\n{STATUS_LEFT}\n{SUGGESTED}\n{NO_REVIEW}\n{COMMENT_IF_MISSING}"),
+    ([], False, "", f"{UPDATE_LEFT}\n{ABOVE}\n{LEFT}\n{UNREAD}\n{NO_REVIEW}"),
+]
 
 
-@pytest.mark.parametrize("tracker, cut, expected", [
-    ([], False,
-     f"{FIRST} PR opened, nothing to do now: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n{LEFT}\n"
-     f"{SUGGESTED}\nCleave answers no review comments on this PR."),
-    (None, False,
-     f"{FIRST} PR opened, nothing to do now: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n"
-     f"Tracker: none configured.\n{SUGGESTED}\nCleave answers no review comments on this PR."),
-    (PROBLEMS[1:], False,
-     f"{FIRST} PR opened, tracker writes left to you: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n"
-     f'Tracker: "PR opened" comment failed: TimeoutError\n{SUGGESTED}\nCleave answers no review comments on this PR.\n'
-     "Make the failed tracker writes by hand: Cleave does not try them again."),
-    ([CUT_WRITES], True,
-     f"{FIRST} PR opened, tracker writes left to you: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n"
-     f"Tracker: {CUT_WRITES}\n{SUGGESTED}\nCleave answers no review comments on this PR.\n"
-     "Check the ticket and make only the write that is missing: Cleave does not try them again."),
-], ids=["writes made", "no tracker", "the comment failed", "a restart cut the writes"])
-def test_a_published_stops_pr_message_leaves_the_status_and_suggests_the_tickets_update(tracker, cut, expected):
-    assert pr_message(STOPPED, GATES, tracker=tracker, cut=cut, update=UPDATE) == expected
+@pytest.mark.parametrize("tracker, cut, update, expected", STOP_CASES,
+                         ids=["comment made", "no tracker", "comment failed", "writes cut", "update unread"])
+def test_a_published_stops_pr_message_leaves_the_status_and_the_tickets_update_to_you(tracker, cut, update, expected):
+    assert pr_message(STOPPED, GATES, tracker=tracker, cut=cut, update=update) == expected
 
 
 def test_in_ukrainian_a_published_stops_lines_are_translated_and_the_update_is_the_models(catalogue_uk):
-    english = pr_message(STOPPED, GATES, tracker=[], update=UPDATE)
+    def built():
+        return [pr_message(STOPPED, GATES, tracker=[tr(t) for t in tracker] if tracker else tracker, cut=cut,
+                           update=update) for tracker, cut, update, _ in STOP_CASES]
+    english = built()
     with telegram_language("uk"):
-        ukrainian = pr_message(STOPPED, GATES, tracker=[], update=UPDATE)
-    assert marked_texts(ukrainian) == [UPDATE]
-    changed = [en for en, uk in zip(english.splitlines(), ukrainian.splitlines()) if en != uk]
-    assert LEFT in changed and "Suggested ticket update (make it by hand):" in changed
+        ukrainian = built()
+    assert marked_texts(ukrainian[0]) == [UPDATE]
+    for en, uk in zip(english, ukrainian):
+        assert len(en.splitlines()) == len(uk.splitlines())
+        assert {line for line, other in zip(en.splitlines(), uk.splitlines()) if line == other} <= {
+            STOPPED.status_line}
 
 
 def test_in_ukrainian_a_standalone_runs_lines_are_translated(catalogue_uk):
