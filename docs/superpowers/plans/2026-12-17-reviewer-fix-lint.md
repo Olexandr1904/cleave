@@ -10,6 +10,9 @@
 
 **Spec:** none written; this plan holds the decisions. Why: on 2026-12-17 a line pushed by the reviewer's own fix (`push_fix` builds nothing; the message says "not built or tested here") broke the repo's lint on the base branch; every skill run built on that base then failed its lint gate. The operator chose option (a): lint before push, with build files protected and "push anyway" on a failure. The plan was reviewed independently once (2 Critical, 7 Important, 10 Minor, all worked in below).
 
+
+> **Changed after Task 1's review (controller's ruling, 2026-12-17):** lint is fail-closed. It is active only when `lint_command` is set **and** the new `reviewer.process.lint_paths` (globs, default empty) is non-empty; inactive is exactly today's behaviour (no `"lint"` key, BUILD_LOGIC not added). When active, every fix path must match `lint_paths` (case ignored), else `"not run"` with the reason `"the fix touches files outside reviewer.process.lint_paths: {path}"` and a plain Push. `BUILD_LOGIC` gained `"buildSrc"`, `"build-logic"`, `"*/build-logic/*"`; build-variable values (4+ characters) are masked like the token; `fix.protected_paths` is named `fix.matching_paths`. Task 2's docs paragraph covers `lint_paths` (what to list: the source sets the lint only reads; never a rules, lint-check, processor or build-logic module) instead of a list for `address_protected`. The deploy gate below changes accordingly.
+
 ## Global Constraints
 
 - The repo is public: no real ticket keys, company or app names, colleagues' logins, PR numbers, commit hashes or absolute `/Users/...` paths in any committed file. Use `ACME-1`, `acme/app`, `octo`.
@@ -139,4 +142,4 @@
 
 ## Deploy gate (controller, not a task)
 
-Do not restart the daemon with this branch until the live repo's `reviewer.process.address_protected` is `[".github/**", "detektRules/**"]` (a list replaces the default `[".github/**"]`): the live lint runs `detekt project(":detektRules")`, the repo's own rules module. Both the config edit and the restart need the operator's word.
+With this branch, no fix is linted until the live repo's `reviewer.process.lint_paths` is set. Set it to the app module's source sets only (never the repo's detekt rules module or any build-logic module), at the operator's word, with the restart.
