@@ -146,6 +146,11 @@ TEXTS: dict[str, str] = {
         'Трекер: коментар "PR opened" і перехід на рев\'ю зроблено.',
     "Tracker: {problem}": "Трекер: {problem}",
     "Tracker: none configured.": "Трекер: не налаштовано.",
+    'Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill stopped'
+    " ({condition}).":
+        'Трекер: коментар "PR opened" з тим, що робить PR, зроблено; статус залишено як є: skill зупинився'
+        " ({condition}).",
+    "Suggested ticket update (make it by hand):": "Пропоноване оновлення тікета (зробіть вручну):",
 }
 
 NOUNS: dict[str, tuple[str, str, str]] = {}

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from orchestrator.skillflow.runner import SkillRepo
 
 DESCRIPTION_LIMIT = 60000           # characters of the PR body (GitHub takes 65536)
+TICKET_TEXT_LIMIT = 2000            # characters of a published stop's ticket comment, and of its update in a message
 # How many times the push step gates a branch again that moved since its gates before it stops the run: a gate that
 # commits on every run would otherwise gate for ever. Two: one move by hand and one by a gate are both gated.
 MAX_REGATES = 2
@@ -99,12 +100,16 @@ class PublishSteps:
 
     async def _commit(self, repo: SkillRepo, run: SkillRun) -> None:
         """The session commits the change and writes the PR description, and for a run published from the skill's
-        stop the ticket comment and update files; once that passes the commit check, the gates start with all their
-        rounds."""
+        stop the ticket comment and update files (any found before the turn are removed first); once that passes the
+        commit check, the gates start with all their rounds."""
         ticket = None
         if is_stop_outcome(run.outcome):
             ticket = (self._ticket_path(repo, run, TICKET_COMMENT_FILE),
                       self._ticket_path(repo, run, TICKET_UPDATE_FILE))
+            # An earlier run of the ticket may have left them: its text must not pass the check for this one. unlink
+            # removes a symlink itself, never its target.
+            for path in ticket:
+                path.unlink(missing_ok=True)
         text = await self._publish_turn(repo, run, commit_prompt(self._description_path(repo, run), ticket))
         await self._check_commit(repo, run, text)
         run.phase, run.gate_round = "gates", 0
@@ -205,12 +210,13 @@ class PublishSteps:
         gates = passed if passed is not None else [GateResult(name, command, 0, True, "")
                                                     for name, command in commands.items()]
         tracker, cut = await self._tracker_writes(repo, run)
+        update = self._ticket_note(repo, run, TICKET_UPDATE_FILE) if is_stop_outcome(run.outcome) else ""
         # Nothing keeps the worktree once the PR stands: the sweep removes it.
         run.released = True
         # Writes left to the operator make it no live message: the reviewer's first message for the
         # PR would delete their only notice.
         await self._park(run, "pr_open", "", lambda r: pr_message(r, gates, tracker=tracker, cut=cut,
-                                                                  reviewed=repo.reviewed),
+                                                                  reviewed=repo.reviewed, update=update),
                          live=not (tracker or cut))
 
     async def _tracker_writes(self, repo: SkillRepo, run: SkillRun) -> tuple[list[str] | None, bool]:
@@ -224,7 +230,8 @@ class PublishSteps:
             return [tr("the writes were cut by a restart; check the ticket")], True
         run.tracker_tried = True
         self._save(run)
-        return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url), False
+        note = self._ticket_note(repo, run, TICKET_COMMENT_FILE) if is_stop_outcome(run.outcome) else None
+        return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url, note=note), False
 
     async def _open_pr(self, repo: SkillRepo, run: SkillRun) -> tuple[int, str]:
         title = pr_title(run.ticket_id, run.summary)
@@ -317,6 +324,13 @@ class PublishSteps:
         """The text of the notes file `name` (TICKET_COMMENT_FILE or TICKET_UPDATE_FILE) that the commit turn of a
         run published from the skill's stop wrote beside the PR description; "" when there is none."""
         return _published_text(self._ticket_path(repo, run, name))
+
+    def _ticket_note(self, repo: SkillRepo, run: SkillRun, name: str) -> str:
+        """The text of the notes file `name` as it is published (the tracker comment, the operator's message):
+        masked, then cut to TICKET_TEXT_LIMIT characters with "…"."""
+        # Redacted before it is cut, so a token straddling the cut cannot leak in part.
+        text = repo.checkout.redact(self._ticket_text(repo, run, name)).strip()
+        return text if len(text) <= TICKET_TEXT_LIMIT else text[:TICKET_TEXT_LIMIT] + "…"
 
     def _ticket_path(self, repo: SkillRepo, run: SkillRun, name: str) -> Path:
         return self._description_path(repo, run).with_name(name)

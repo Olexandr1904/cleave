@@ -1078,9 +1078,23 @@ async def test_a_finding_line_split_by_the_tails_cut_is_not_listed_with_a_cut_nu
 TOO_LARGE = "ACME-1 | stopped: too-large | tested: partial | review: - | needs user: yes"
 
 
+COMMENT = "Adds a measurement of the store's creation. The ANR is not fixed."
+UPDATE = 'Rename the ticket to "Measure …".'
+
+
 def ticket_file(rig, name, text):
-    """A file the commit turn writes beside the PR description."""
+    """A file beside the PR description."""
     (rig.notes / name).write_text(text)
+
+
+def commit_turn_writes(rig, write):
+    """`write(rig)` is what the commit turn (the session's second call) writes beside the PR description."""
+    rig.llm.after_call[1] = lambda: write(rig)
+
+
+def writes_ticket_files(rig, comment=COMMENT, update=UPDATE):
+    commit_turn_writes(rig, lambda rig: (ticket_file(rig, "ticket-comment.md", comment),
+                                         ticket_file(rig, "ticket-update.md", update)))
 
 
 async def approve_a_stop_with_a_change(rig):
@@ -1095,7 +1109,7 @@ async def approve_a_stop_with_a_change(rig):
 
 async def test_a_published_stop_writes_the_tickets_comment_and_update_and_goes_on_to_its_gates(tmp_path):
     rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
-    ticket_file(rig, "ticket-comment.md", "Measures the ANR."); ticket_file(rig, "ticket-update.md", "Split it.")
+    writes_ticket_files(rig)
     run = await approve_a_stop_with_a_change(rig)
     prompt = rig.llm.calls[1]["prompt"]
     assert f"`{rig.notes / 'ticket-comment.md'}`" in prompt and f"`{rig.notes / 'ticket-update.md'}`" in prompt
@@ -1120,7 +1134,7 @@ def _symlinked(rig, name):
 ], ids=["no-comment", "blank-comment", "no-update", "blank-update", "symlinked-comment", "symlinked-update"])
 async def test_a_published_stop_without_the_tickets_comment_or_update_stops_in_the_commit_step(tmp_path, write, reason):
     rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
-    write(rig)
+    commit_turn_writes(rig, write)
     run = await approve_a_stop_with_a_change(rig)
     assert (run.state, run.phase, run.reason) == ("stopped", "commit", f"commit check failed: {reason}")
     assert pushes(rig) == 0 and rig.vcs.opened == [] and all(TOKEN not in m.text for m in rig.notifier.sent)
@@ -1131,3 +1145,83 @@ async def test_a_fixed_run_is_asked_for_no_ticket_comment_or_update(tmp_path):
     run = await rig.go()
     assert run.state == "pr_open" and "ticket-comment.md" not in rig.llm.calls[1]["prompt"]
     assert "ticket-update.md" not in rig.llm.calls[1]["prompt"]
+
+
+# --- a published skill stop: the status is left, the ticket gets what the PR does, the operator its update ---
+
+SUGGESTED = f"Suggested ticket update (make it by hand):\n{UPDATE}"
+
+
+async def test_a_published_stop_leaves_the_status_and_comments_what_the_pr_does(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}\n\n{COMMENT}")])
+    text = rig.notifier.sent[-1].text
+    assert SUGGESTED in text and "PR opened, nothing to do now: " + PR_URL in text
+    assert ('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
+            " stopped (too-large).") in text
+
+async def test_a_token_in_the_tickets_comment_or_update_is_masked(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig, comment=f"remote https://x:{TOKEN}@github.com",
+                        update=f"Say: remote https://x:{TOKEN}@github.com")
+    await approve_a_stop_with_a_change(rig)
+    assert rig.tracker.comments == [("ACME-1", f"PR opened: {PR_URL}\n\nremote https://x:***@github.com")]
+    assert "Say: remote https://x:***@github.com" in rig.notifier.sent[-1].text
+    assert all(TOKEN not in m.text for m in rig.notifier.sent)
+
+async def test_a_long_tickets_comment_and_update_are_cut_once_masked(tmp_path):
+    # 3000 characters each, with a token across the cut at 2000: cut before it is masked, its kept part would show.
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig, comment="c" * 1995 + TOKEN + "c" * 985, update="u" * 1995 + TOKEN + "u" * 985)
+    await approve_a_stop_with_a_change(rig)
+    assert rig.tracker.comments == [("ACME-1", f"PR opened: {PR_URL}\n\n" + "c" * 1995 + "***cc…")]
+    text = rig.notifier.sent[-1].text
+    assert "u" * 1995 + "***uu…\n" in text and "uuu…" not in text and TOKEN[:5] not in text
+
+async def test_a_published_stop_with_no_tracker_still_gets_the_suggested_update(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    rig.tracker = None
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    text = rig.notifier.sent[-1].text
+    assert run.state == "pr_open" and f"Tracker: none configured.\n{SUGGESTED}" in text
+
+async def test_a_published_stops_failed_comment_is_left_to_you_and_nothing_is_moved(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    rig.tracker.add_comment = raising(RuntimeError("tracker said no"))
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    text = rig.notifier.sent[-1].text
+    assert (run.state, rig.tracker.transitions) == ("pr_open", [])
+    assert "PR opened, tracker writes left to you: " + PR_URL in text
+    assert f'Tracker: "PR opened" comment failed: RuntimeError\n{SUGGESTED}' in text
+    assert text.endswith("\nMake the failed tracker writes by hand: Cleave does not try them again.")
+
+async def test_a_stale_tickets_comment_and_update_never_pass_the_commit_check(tmp_path):
+    # An earlier run of the ticket left both, the update as a symlink; this commit turn writes only the description.
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    ticket_file(rig, "ticket-comment.md", "Stale."); _symlinked(rig, "ticket-update.md")
+    run = await approve_a_stop_with_a_change(rig)
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit",
+                                                  "commit check failed: the ticket comment file is missing")
+    link, secret = rig.notes / "ticket-update.md", rig.checkout.path.parent.parent / ".env"
+    assert not link.is_symlink() and secret.read_text() == f"GITHUB_TOKEN={TOKEN}\n"     # the link went, not its target
+    assert pushes(rig) == 0 and tracker_writes(rig) == ([], [])
+
+async def test_a_ticket_file_swapped_for_a_symlink_after_the_check_publishes_nothing_of_its_target(tmp_path):
+    # The commit check refuses a symlink; the readers of the tracker comment and the PR message never follow one either.
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+    push = rig.checkout.push
+
+    async def swapped(*args, **kwargs):     # a hand swaps both files while the push runs, after its commit check
+        for name in ("ticket-comment.md", "ticket-update.md"):
+            (rig.notes / name).unlink(); _symlinked(rig, name)
+        return await push(*args, **kwargs)
+
+    rig.checkout.push = swapped
+    run = await approve_a_stop_with_a_change(rig)
+    assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}")])
+    assert all(TOKEN not in m.text and UPDATE not in m.text for m in rig.notifier.sent)

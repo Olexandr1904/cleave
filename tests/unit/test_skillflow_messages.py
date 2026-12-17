@@ -327,6 +327,44 @@ def test_a_standalone_pr_message_after_writes_a_restart_cut():
         "Check the ticket and make only the write that is missing: Cleave does not try them again.")
 
 
+# --- a run published from the skill's stop: the status is left, and the ticket's update is suggested ---
+
+STOPPED = replace(STANDALONE, outcome="stopped: too-large", status_line="ACME-1 | stopped: too-large | needs user: yes")
+UPDATE = 'Rename the ticket to "Measure …".'
+LEFT = ('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
+        " stopped (too-large).")
+SUGGESTED = f"Suggested ticket update (make it by hand):\n{UPDATE}"
+
+
+@pytest.mark.parametrize("tracker, cut, expected", [
+    ([], False,
+     f"{FIRST} PR opened, nothing to do now: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n{LEFT}\n"
+     f"{SUGGESTED}\nCleave answers no review comments on this PR."),
+    (None, False,
+     f"{FIRST} PR opened, nothing to do now: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n"
+     f"Tracker: none configured.\n{SUGGESTED}\nCleave answers no review comments on this PR."),
+    (PROBLEMS[1:], False,
+     f"{FIRST} PR opened, tracker writes left to you: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n"
+     f'Tracker: "PR opened" comment failed: TimeoutError\n{SUGGESTED}\nCleave answers no review comments on this PR.\n'
+     "Make the failed tracker writes by hand: Cleave does not try them again."),
+    ([CUT_WRITES], True,
+     f"{FIRST} PR opened, tracker writes left to you: {PR}\n{STOPPED.status_line}\nGates: test ok, lint exit 1\n"
+     f"Tracker: {CUT_WRITES}\n{SUGGESTED}\nCleave answers no review comments on this PR.\n"
+     "Check the ticket and make only the write that is missing: Cleave does not try them again."),
+], ids=["writes made", "no tracker", "the comment failed", "a restart cut the writes"])
+def test_a_published_stops_pr_message_leaves_the_status_and_suggests_the_tickets_update(tracker, cut, expected):
+    assert pr_message(STOPPED, GATES, tracker=tracker, cut=cut, update=UPDATE) == expected
+
+
+def test_in_ukrainian_a_published_stops_lines_are_translated_and_the_update_is_the_models(catalogue_uk):
+    english = pr_message(STOPPED, GATES, tracker=[], update=UPDATE)
+    with telegram_language("uk"):
+        ukrainian = pr_message(STOPPED, GATES, tracker=[], update=UPDATE)
+    assert marked_texts(ukrainian) == [UPDATE]
+    changed = [en for en, uk in zip(english.splitlines(), ukrainian.splitlines()) if en != uk]
+    assert LEFT in changed and "Suggested ticket update (make it by hand):" in changed
+
+
 def test_in_ukrainian_a_standalone_runs_lines_are_translated(catalogue_uk):
     def built():
         return [result_note(STANDALONE, "t", NOTES), no_change_message(STANDALONE, "t", NOTES),
