@@ -60,6 +60,8 @@ class TicketMoves:
     async def move(self, run: SkillRun, repo_id: str, text: str) -> MoveResult:
         """`text`: the session's last text, handed to the new run in handoff.md."""
         project_id, _, old_repo = run.scope.partition("/")
+        if repo_id not in self.targets(run):
+            return MoveResult(False, (), "", False, "not a target")
         tracker = self._tracker_for(project_id)
         project = self._projects[project_id]
         old_label, new_label = self._label(project_id, old_repo), self._label(project_id, repo_id)
@@ -67,10 +69,15 @@ class TicketMoves:
         swapped = True
         if tracker is not None:
             if old_label:
-                swapped &= await _write(problems, "label not removed", tracker.remove_labels(run.ticket_id, [old_label]))
+                swapped &= await _write(problems, run.ticket_id, "label not removed",
+                                        tracker.remove_labels(run.ticket_id, [old_label]))
             if new_label:
-                swapped &= await _write(problems, "label not added", tracker.add_labels(run.ticket_id, [new_label]))
+                swapped &= await _write(problems, run.ticket_id, "label not added",
+                                        tracker.add_labels(run.ticket_id, [new_label]))
         free = is_label_free(project)
+        scope = scope_of(project_id, repo_id)
+        before = {each.id for each in self._store.runs_for_ticket(scope, run.ticket_id)}
+        new = None
         # The take of a labelled ticket routes by its first repo label: with the old one still on, or the new one
         # missing, it would go back to the old repo, or nowhere.
         if not free and (tracker is None or not swapped):
@@ -86,24 +93,27 @@ class TicketMoves:
             if not answer["valid"]:
                 reason = answer["invalid"][0] if answer["invalid"] else "no answer"
                 reason = reason.removeprefix(f"{run.ticket_id}: ")
+            else:
+                # Only a run the take made: a valid answer of a take routed elsewhere leaves the target's runs as
+                # they were.
+                made = [each for each in self._store.runs_for_ticket(scope, run.ticket_id) if each.id not in before]
+                new = max(made, key=lambda each: each.created_at, default=None)
+                if new is None:
+                    reason = f"no new run in {repo_id}"
         if reason:
             # In neither repo otherwise: the label scan refuses a ticket that has any run, even an ended one.
             status = await self._restore(run, project_id, new_label, problems)
             return MoveResult(False, tuple(problems), status, True, reason)
-        self._carry_over(run, scope_of(project_id, repo_id), old_repo, text)
+        self._carry_over(run, new, old_repo, text)
         return MoveResult(True, tuple(problems), "", False, "")
 
-    def _carry_over(self, run: SkillRun, scope: str, old_repo: str, text: str) -> None:
+    def _carry_over(self, run: SkillRun, new: SkillRun, old_repo: str, text: str) -> None:
         """The new run gets the old run's status, so Back to Unsorted after Move restores the status from before the
-        first take; and the old session's last text as handoff.md beside its ticket files."""
-        new = max(self._store.runs_for_ticket(scope, run.ticket_id), key=lambda each: each.created_at, default=None)
-        if new is None:
-            return
+        first take (without one, the intake's in-progress status stays, which Back to Unsorted maps to todo); and the
+        old session's last text as handoff.md beside its ticket files."""
         if "status" in run.facts:
             new.facts["status"] = run.facts["status"]
-        else:
-            new.facts.pop("status", None)
-        self._store.save(new, utcnow().isoformat())
+            self._store.save(new, utcnow().isoformat())
         files = self._runs_dir / new.id / "ticket"
         files.mkdir(parents=True, exist_ok=True)
         outcome = f"\n\nIts outcome there: {run.outcome}" if run.outcome else ""
@@ -124,18 +134,20 @@ class TicketMoves:
             problems.append("no tracker")
             return ""
         if label:
-            await _write(problems, "label not removed", tracker.remove_labels(run.ticket_id, [label]))
-        await _write(problems, "comment not posted", tracker.add_comment(run.ticket_id, _comment(run)))
-        status = self._status(run, project_id)
-        if status and not await _write(problems, "status not restored", tracker.transition_ticket(run.ticket_id, status)):
+            await _write(problems, run.ticket_id, "label not removed", tracker.remove_labels(run.ticket_id, [label]))
+        await _write(problems, run.ticket_id, "comment not posted", tracker.add_comment(run.ticket_id, _comment(run)))
+        status = self._status(run)
+        if status and not await _write(problems, run.ticket_id, "status not restored",
+                                       tracker.transition_ticket(run.ticket_id, status)):
             return ""
         return status
 
-    def _status(self, run: SkillRun, project_id: str) -> str:
+    def _status(self, run: SkillRun) -> str:
         """The status the intake recorded before its move to in progress; todo when that was the in-progress status
-        (a re-take), which list_assigned_todo would never list."""
+        (a re-take), which list_assigned_todo would never list. The statuses are the run's repo's, as the intake's."""
         status = run.facts.get("status", "")
-        tracker_cfg = self._projects[project_id].config.tracker
+        project_id, _, repo_id = run.scope.partition("/")
+        tracker_cfg = self._projects[project_id].repos[repo_id].tracker
         if tracker_cfg.provider == "jira":
             todo, in_progress = tracker_cfg.jira.statuses.todo, tracker_cfg.jira.statuses.in_progress
         else:
@@ -155,11 +167,12 @@ def _comment(run: SkillRun) -> str:
     return f"{text}\n\n{run.status_line}" if run.status_line else text
 
 
-async def _write(problems: list[str], what: str, write) -> bool:
-    """Whether the write landed; a failure is one line in `problems`."""
+async def _write(problems: list[str], key: str, what: str, write) -> bool:
+    """Whether the write landed; a failure is one line in `problems`, and logged by its class only."""
     try:
         await write
     except Exception as e:
+        logger.warning("Ticket move of %s: %s: %s", key, what, _said(e))
         problems.append(f"{what}: {_said(e)}")
         return False
     return True

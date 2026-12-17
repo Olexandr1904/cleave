@@ -9,7 +9,7 @@ import pytest
 
 from config.schemas import LoadedProject, ProjectConfig, ProjectInfo, RepoConfig, RepoInfo
 from orchestrator.reviewer.db import connect
-from orchestrator.skillflow.moves import TicketMoves
+from orchestrator.skillflow.moves import MoveResult, TicketMoves
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.switches import scope_of
 
@@ -49,9 +49,12 @@ class FakeTake:
         self.store = store
         self.calls = calls
         self.refusal = ""
+        self.error: Exception | None = None
         self.scope = ""   # where a call takes the ticket
 
     def _answer(self, key, scope):
+        if self.error is not None:
+            raise self.error
         if self.refusal:
             return {"valid": [], "invalid": [f"{key}: {self.refusal}"]}
         self.store.add_run(scope, key, NOW, facts={"assignee": "", "status": "In Progress"})
@@ -63,7 +66,7 @@ class FakeTake:
 
     async def take_into(self, key, project_id, repo_id):
         self.calls.append(("take_into", key, project_id, repo_id))
-        return self._answer(key, scope_of(project_id, repo_id))
+        return self._answer(key, self.scope or scope_of(project_id, repo_id))
 
 
 def repo(repo_id: str, served: bool = True) -> RepoConfig:
@@ -83,6 +86,8 @@ def rig(tmp_path):
         config.tracker.provider = "jira"
         config.tracker.jira.trigger_labels = [] if label_free else ["ai-pipeline"]
         config.tracker.jira.project_key = "ACME"
+        for cfg in repos:
+            cfg.tracker = config.tracker   # as the loader gives each repo its project's tracker
         r.projects[project_id] = LoadedProject(config=config, repos={cfg.repo.id: cfg for cfg in repos})
         r.served |= {scope_of(project_id, cfg.repo.id) for cfg in repos if cfg.skill_flow_set}
         r.trackers[project_id] = r.tracker
@@ -159,13 +164,15 @@ async def test_unsort_without_status_fact_skips_transition(rig):
     assert result.status == ""
 
 
-async def test_unsort_keeps_going_after_a_failed_write(rig):
+async def test_unsort_keeps_going_after_a_failed_write(rig, caplog):
     rig.add("acme", repo("app"))
     response = httpx.Response(403, request=httpx.Request("PUT", "https://acme.example"))
-    rig.tracker.errors["remove_labels"] = httpx.HTTPStatusError("no", request=response.request, response=response)
+    rig.tracker.errors["remove_labels"] = httpx.HTTPStatusError("tracker-said-this", request=response.request, response=response)
     result = await rig.moves().unsort(rig.run(facts={"status": "Open"}))
     assert [call[0] for call in rig.tracker.calls] == ["add_comment", "transition_ticket"]
     assert result.problems == ("label not removed: HTTPStatusError 403",)
+    assert "ACME-1: label not removed: HTTPStatusError 403" in caplog.text
+    assert "tracker-said-this" not in caplog.text   # never the error's own message
 
 
 async def test_unsort_without_a_tracker_records_one_problem(rig):
@@ -216,3 +223,54 @@ async def test_move_does_not_take_when_the_old_label_stayed(rig):
     assert "take" not in [call[0] for call in rig.tracker.calls]
     assert (result.taken, result.fell_back) == (False, True)
     assert result.problems[0] == "label not removed: RuntimeError"
+
+
+async def test_move_take_that_raises_falls_back(rig):
+    rig.add("acme", repo("app"), repo("parent"))
+    rig.take.error = RuntimeError("boom")
+    result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
+    assert (result.taken, result.fell_back, result.reason, result.status) == (False, True, "RuntimeError", "Open")
+    assert [call[0] for call in rig.tracker.calls][-3:] == ["remove_labels", "add_comment", "transition_ticket"]
+
+
+async def test_move_does_not_take_when_the_new_label_was_not_added(rig):
+    rig.add("acme", repo("app"), repo("parent"))
+    rig.tracker.errors["add_labels"] = RuntimeError("down")
+    result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
+    assert "take" not in [call[0] for call in rig.tracker.calls]
+    assert (result.taken, result.fell_back, result.reason) == (False, True, "the labels were not swapped")
+    assert result.problems == ("label not added: RuntimeError",)
+
+
+async def test_move_without_status_fact_keeps_the_intakes_status(rig):
+    rig.add("acme", repo("app"), repo("parent"))
+    rig.take.scope = "acme/parent"
+    result = await rig.moves().move(rig.run(), "parent", "text")
+    [new] = rig.store.runs_for_ticket("acme/parent", "ACME-1")
+    assert result.taken and new.facts["status"] == "In Progress"
+
+
+async def test_move_without_a_tracker_falls_back_without_a_take(rig):
+    rig.add("acme", repo("app"), repo("parent"))
+    rig.trackers.clear()
+    result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
+    assert rig.tracker.calls == []
+    assert (result.taken, result.fell_back, result.problems) == (False, True, ("no tracker",))
+
+
+async def test_move_to_a_non_target_writes_nothing(rig):
+    rig.add("acme", repo("app"), repo("parent"), repo("web", served=False))
+    result = await rig.moves().move(rig.run(facts={"status": "Open"}), "web", "text")
+    assert rig.tracker.calls == []
+    assert result == MoveResult(False, (), "", False, "not a target")
+
+
+async def test_move_answered_valid_without_a_new_run_in_the_target_falls_back(rig):
+    """The take landed elsewhere (here the old repo): an older run of the target is not taken for the new one."""
+    rig.add("acme", repo("app"), repo("parent"))
+    older = rig.run(scope="acme/parent", state="dropped", facts={"status": "Open"})
+    rig.take.scope = "acme/app"
+    result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
+    assert (result.taken, result.fell_back, result.reason) == (False, True, "no new run in parent")
+    assert not (rig.runs_dir / older.id / "ticket" / "handoff.md").exists()
+    assert rig.tracker.calls[-3][0:3] == ("remove_labels", "ACME-1", ["parent"])
