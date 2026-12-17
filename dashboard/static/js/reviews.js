@@ -16,7 +16,7 @@ import { EVENTS, mainCommand, prActions, resolveCommand } from './review-actions
 import { esc, fmtIso, timeAgo } from './helpers.js';
 import {
   COLUMNS, againConfirm, avatarsHtml, boardColumns, boardTiles, buttonsHtml, candidatesHtml, cardHtml, cardTitle,
-  columnOf, findingsScale, jobLineHtml, mainButtonHtml, mergeHtml, moveText, notInvolved, panelParts,
+  columnOf, findingsScale, jobLineHtml, lintHtml, mainButtonHtml, mergeHtml, moveText, notInvolved, panelParts,
   pickedReviewers, resultLineHtml, ticketLinkHtml, verdictsHtml,
 } from './reviews-board.js';
 
@@ -391,8 +391,8 @@ function verdictsSectionHtml(detail) {
     verdictsHtml(detail.verdicts));
 }
 
-// A fix job's fix (address or findings): its files, the protected ones, whether it was pushed, and the patch.
-// Pushing is done here or by replying "push" in Telegram.
+// A fix job's fix (address or findings): its files, the protected ones, its lint, whether it was pushed, and the
+// patch. Pushing is done here or by replying "push" in Telegram.
 function fixHtml(detail) {
   const fix = detail.fix;
   if (!fix) return '';
@@ -404,8 +404,10 @@ function fixHtml(detail) {
     ? `<div class="review-body">Protected files, never pushed: ${esc(fix.protected.join(', '))}</div>` : '';
   const patch = detail.fix_patch == null ? '' : details('patch', false, 'Patch',
     `<pre class="report-content">${esc(detail.fix_patch)}</pre>`, 'review-raw');
-  return section('Fix', fix.files.length, `<div class="reviews-sub">${pushed} · not built or tested by Cleave</div>
-    ${guarded}${actionBarHtml('fix', prActions(detail).fix)}<div class="reviews-table-wrap"><table class="review-jobs">
+  const checked = `${fix.lint && fix.lint.result === 'passed' ? 'lint passed, ' : ''}not built or tested by Cleave`;
+  return section('Fix', fix.files.length, `<div class="reviews-sub">${pushed} · ${checked}</div>
+    ${guarded}${lintHtml(fix.lint)}${actionBarHtml('fix', prActions(detail).fix)}
+    <div class="reviews-table-wrap"><table class="review-jobs">
     <thead><tr><th>File</th><th>Added</th><th>Deleted</th></tr></thead><tbody>${rows}</tbody></table></div>${patch}`);
 }
 

@@ -22,6 +22,27 @@ test('a protected fix offers only push anyway, with a confirm', () => {
   assert.deepEqual(bare.fix[0].command, { action: 'push', anyway: true });
 });
 
+test('a fix that failed lint offers only push anyway, asking about the lint; protected files ask first', () => {
+  const failed = { result: 'failed', reason: 'the lint found problems', lines: ['A.kt:1:1: x'] };
+  const a = prActions(detail({ fix_job: 'f', fix: { protected: [], lint: failed }, replies: [r(1)] }));
+  assert.deepEqual(labels(a.fix), ['Push anyway + reply all…']);
+  assert.deepEqual(a.fix[0].command, { action: 'push_post', anyway: true });
+  assert.equal(a.fix[0].confirm, 'The fix failed lint. Push it anyway?');
+  const bare = prActions(detail({ fix_job: 'f', fix: { protected: [], lint: failed } }));
+  assert.deepEqual(labels(bare.fix), ['Push anyway…']);
+  assert.deepEqual(bare.fix[0].command, { action: 'push', anyway: true });
+  assert.equal(bare.fix[0].confirm, 'The fix failed lint. Push it anyway?');
+  const both = prActions(detail({ fix_job: 'f', fix: { protected: ['a.yml'], lint: failed } }));
+  assert.equal(both.fix[0].confirm, 'The fix touches protected files: a.yml. Push it anyway?');
+});
+
+test('a fix whose lint passed or did not run offers the plain push', () => {
+  for (const lint of [{ result: 'passed' }, { result: 'not run', reason: 'the lint timed out', lines: [] }]) {
+    const [button] = prActions(detail({ fix_job: 'f', fix: { protected: [], lint } })).fix;
+    assert.deepEqual(button, { label: 'Push', command: { action: 'push' } });
+  }
+});
+
 test('an unprotected fix offers push + reply all beside replies (one move); without replies only push', () => {
   const a = prActions(detail({ fix_job: 'f', fix: {}, replies: [r(1)] }));
   assert.deepEqual(labels(a.fix), ['Push + reply all']);
@@ -88,6 +109,12 @@ test('mainCommand: push and reply all beside replies, else push, with the panel 
   assert.deepEqual(mainCommand('push', detail({ fix_job: 'f', fix: { protected: ['a.yml', 'b.gradle'] } })),
     { jobId: 'f', command: { action: 'push', anyway: true },
       confirm: 'The fix touches protected files: a.yml, b.gradle. Push it anyway?', pickEvent: false });
+  const failed = { result: 'failed', reason: 'the lint found problems', lines: [] };
+  assert.deepEqual(mainCommand('push', detail({ fix_job: 'f', fix: { protected: [], lint: failed } })),
+    { jobId: 'f', command: { action: 'push', anyway: true }, confirm: 'The fix failed lint. Push it anyway?',
+      pickEvent: false });
+  assert.deepEqual(mainCommand('push', detail({ fix_job: 'f', fix: { protected: [], lint: { result: 'passed' } } })),
+    { jobId: 'f', command: { action: 'push' }, confirm: null, pickEvent: false });
   assert.deepEqual(mainCommand('replies', detail({ replies_job: 'a', replies: [r(1)] })),
     { jobId: 'a', command: { action: 'post_replies', all_replies: true }, confirm: null, pickEvent: false });
   assert.deepEqual(mainCommand('review', detail({ report_job: 'v' })),
@@ -101,8 +128,11 @@ test('mainCommand: a refusal when the PR has no job for the move', () => {
 });
 
 test('the panel and the main button send the same command and ask the same question before pushing', () => {
+  const failed = { result: 'failed', reason: 'the lint found problems', lines: [] };
   for (const d of [detail({ fix_job: 'f', fix: { protected: ['a.yml'] } }),
     detail({ fix_job: 'f', fix: { protected: ['a.yml'] }, replies: [r(1)] }),
+    detail({ fix_job: 'f', fix: { protected: [], lint: failed } }),
+    detail({ fix_job: 'f', fix: { protected: [], lint: failed }, replies: [r(1)] }),
     detail({ fix_job: 'f', fix: {}, replies: [r(1)] }), detail({ fix_job: 'f', fix: {} })]) {
     const [panel] = prActions(d).fix;
     const main = mainCommand('push', d);

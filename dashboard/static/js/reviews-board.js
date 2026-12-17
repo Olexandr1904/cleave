@@ -270,6 +270,15 @@ export function verdictsHtml(verdicts) {
     .join('')}</ul>`;
 }
 
+// A fix's lint that failed or did not run (run.fix["lint"]), for the panel's Fix block: Cleave's reason, then every
+// line of the output the job kept, as the lint wrote it; '' when it passed (the Fix block says so) or there was none.
+export function lintHtml(lint) {
+  if (!lint || lint.result === 'passed') return '';
+  const head = `${lint.result === 'failed' ? 'Lint failed' : 'Lint not run'}: ${esc(lint.reason)}`;
+  const output = lint.lines.length ? `<pre class="report-content">${esc(lint.lines.join('\n'))}</pre>` : '';
+  return `<div class="review-body">${head}</div>${output}`;
+}
+
 const JOB_NAME = { review: 'Cleave review', recheck: 'Cleave re-check', address: 'Claude fix' };
 
 const jobLine = (state, text) => `<div class="reviews-jobline is-${state}"><span class="reviews-dot"></span>${esc(text)}</div>`;
@@ -329,10 +338,10 @@ export function turnMove(pr, column) {
 }
 
 // The push move's label: a threads fix posts its replies with the push (review-actions.js mainCommand), a findings
-// fix has none.
+// fix has none; Push anyway… for a fix pushed only on "push anyway" (protected files or a failed lint).
 function pushLabel(fix) {
   const replies = fix.kind !== 'findings';
-  if (fix.protected) return replies ? 'Push anyway + reply all…' : 'Push anyway…';
+  if (fix.needs_anyway) return replies ? 'Push anyway + reply all…' : 'Push anyway…';
   return replies ? 'Push + reply all' : MAIN_LABEL.push;
 }
 
