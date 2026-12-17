@@ -22,8 +22,8 @@ function card(fields = {}) {
 
 const HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>'];
 
-test('COLUMNS: To do, In progress, then Done', () => {
-  assert.deepEqual(B.COLUMNS, [{ key: 'todo', title: 'To do' }, { key: 'progress', title: 'In progress' },
+test('COLUMNS: Unsorted, In progress, then Done', () => {
+  assert.deepEqual(B.COLUMNS, [{ key: 'todo', title: 'Unsorted' }, { key: 'progress', title: 'In progress' },
     { key: 'done', title: 'Done' }]);
 });
 
@@ -267,7 +267,7 @@ const todoCard = extra => ({ key: 'ACME-1', url: 'https://acme.example/browse/AC
 
 test('To do is the first column', () => {
   assert.deepEqual(B.COLUMNS.map(c => c.key), ['todo', 'progress', 'done']);
-  assert.equal(B.COLUMNS[0].title, 'To do');
+  assert.equal(B.COLUMNS[0].title, 'Unsorted');
 });
 
 test('todo read line says how long ago', () => {
@@ -310,10 +310,10 @@ test('todo card with several offers asks for the repo', () => {
   assert.match(html, /<button[^>]*data-todo-take[^>]*disabled/);
 });
 
-test('todo card blocked names the repo and has no button', () => {
+test('todo card blocked names the repo and has no Take button', () => {
   const html = B.todoCardHtml(todoCard({ offers: [], blocked: 'web' }), 'acme', {});
   assert.ok(html.includes('labelled for web, which is not on the skill flow'));
-  assert.ok(!html.includes('<button'));
+  assert.ok(!html.includes('data-todo-take'));
 });
 
 test('todo card shows its press answer', () => {
@@ -341,4 +341,43 @@ test('a To do card that was answered stays, without its button, until the list i
   // Still listed: shown once, as listed.
   const still = [{ ...projects[0], cards: [todoCard()] }];
   assert.deepEqual(B.todoWithAnswered(still, kept)[0].cards.map(c => c.key), ['ACME-1']);
+});
+
+// ── Unsorted, Move and Hide ──
+
+test('a card offering unsort and move has Back to Unsorted and one Move to <repo> button', () => {
+  const html = B.cardHtml(card({ offers: ['unsort', 'move'], targets: ['parent'] }), { now: NOW });
+  assert.match(html, /<button[^>]*data-run-act="unsort"[^>]*>Back to Unsorted<\/button>/);
+  assert.match(html, /<button[^>]*data-run-act="move"[^>]*data-repo="parent"[^>]*>Move to parent<\/button>/);
+  assert.doesNotMatch(html, /<select/);
+});
+
+test('a card with several targets has a select of them and a disabled Move until one is chosen', () => {
+  const c = card({ offers: ['move'], targets: ['parent', 'child'] });
+  const html = B.cardHtml(c, { now: NOW });
+  assert.match(html, /<select[^>]*data-run-move-repo[\s\S]*value="parent"[\s\S]*value="child"[\s\S]*<\/select>/);
+  assert.match(html, /<button[^>]*data-run-act="move"[^>]*disabled[^>]*>Move<\/button>/);
+  const chosen = B.cardHtml(c, { now: NOW, repo: 'child' });
+  assert.match(chosen, /<button[^>]*data-run-act="move"[^>]*data-repo="child"(?![^>]*disabled)[^>]*>Move<\/button>/);
+});
+
+test('a move target is escaped; no targets means no Move', () => {
+  const html = B.cardHtml(card({ offers: ['move'], targets: [HOSTILE[1]] }), { now: NOW });
+  assert.ok(!html.includes(HOSTILE[1]) && !html.includes('<img'));
+  assert.doesNotMatch(B.cardHtml(card({ offers: ['move'], targets: [] }), { now: NOW }), /data-run-act="move"/);
+});
+
+test('a todo card has a Hide button, also when blocked', () => {
+  assert.match(B.todoCardHtml(todoCard(), 'acme', {}), /<button[^>]*data-todo-hide[^>]*data-project="acme"[^>]*data-key="ACME-1"/);
+  assert.match(B.todoCardHtml(todoCard({ offers: [], blocked: 'web' }), 'acme', {}), /data-todo-hide/);
+});
+
+test('the hidden section is collapsed, counts n and has n Unhide buttons', () => {
+  const hidden = [{ key: 'ACME-2', url: '', summary: 'One', status: 'Open' }, { key: 'ACME-3', url: '', summary: '<b>Two</b>', status: 'Open' }];
+  const html = B.hiddenHtml('acme', hidden, false, new Map());
+  assert.match(html, /<details(?![^>]*\bopen\b)[^>]*>\s*<summary>Hidden \(2\)<\/summary>/);
+  assert.equal((html.match(/data-todo-unhide/g) || []).length, 2);
+  assert.ok(!html.includes('<b>Two</b>'));
+  assert.match(B.hiddenHtml('acme', hidden, true, new Map()), /<details[^>]*\bopen\b/);
+  assert.equal(B.hiddenHtml('acme', [], false, new Map()), '');
 });

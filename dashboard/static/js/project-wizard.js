@@ -15,7 +15,7 @@ const NOT_REACHED = 'The dashboard could not reach the daemon.';
 const REDRAFT_ASK = 'Draft again? The edits on this screen are dropped.';
 const DISCARD_ASK = 'Discard this setup? The clone and the tokens written for it are removed.';
 const TIMEOUT_LINE = 'The daemon has not answered for two minutes. Look at cleave-error.log on the host.';
-const NO_LABELS = 'No labels: Cleave writes none to your tickets and takes them only from To do.';
+const NO_LABELS = 'No labels: Cleave writes none to your tickets and takes them only from Unsorted.';
 
 const freshChecks = () => ({ tracker: false, repo: false, telegram: false });
 

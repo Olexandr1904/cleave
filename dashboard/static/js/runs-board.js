@@ -10,11 +10,12 @@ import { nodeHash } from './tree.js';
 
 export { resultLineHtml };
 
-export const COLUMNS = [{ key: 'todo', title: 'To do' }, { key: 'progress', title: 'In progress' },
+export const COLUMNS = [{ key: 'todo', title: 'Unsorted' }, { key: 'progress', title: 'In progress' },
   { key: 'done', title: 'Done' }];
 
 const STEPS = { read: 'the reader reads the plan', answer: 'the author answers', relay: 'the stop is on its way' };
-const BUTTONS = [['approve', 'Approve'], ['drop', 'Drop'], ['close', 'Close'], ['take', 'Take again']];
+const BUTTONS = [['approve', 'Approve'], ['drop', 'Drop'], ['close', 'Close'], ['take', 'Take again'],
+  ['unsort', 'Back to Unsorted']];
 const KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;  // a Jira key, as the take route checks it
 
 const ms = iso => Date.parse(iso) || 0;
@@ -108,11 +109,27 @@ function linkHtml(cls, href, text, fk) {
   return `<a class="${cls}" href="${esc(href)}"${external} data-fk="${esc(fk)}">${esc(text)}</a>`;
 }
 
-function buttonsHtml(card, where) {
+// Move: one target is a plain button naming it; several are a select of them (the one chosen, `repo`, kept across
+// redraws) and a Move button, disabled until a target is chosen. '' when the card does not offer a move.
+function moveHtml(card, where, repo) {
+  const targets = card.targets || [];
+  if (!(card.offers || []).includes('move') || !targets.length) return '';
+  const several = targets.length > 1;
+  const to = several ? (targets.includes(repo) ? repo : '') : targets[0];
+  const choice = several ? `<select class="runs-todo-repo" data-run-move-repo data-run-id="${esc(card.id)}"
+    data-fk="${where}:move-repo:${esc(card.id)}" aria-label="Move to">
+    <option value=""${to ? '' : ' selected'} disabled>repo…</option>${targets.map(t => `<option value="${esc(t)}"${
+    t === to ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>` : '';
+  return `${choice}<button class="reviews-btn" data-run-act="move" data-run-id="${esc(card.id)}"
+    data-version="${esc(card.version)}" data-repo="${esc(to)}"${to ? '' : ' disabled'}
+    data-fk="${where}:move:${esc(card.id)}">${several ? 'Move' : `Move to ${esc(to)}`}</button>`;
+}
+
+function buttonsHtml(card, where, repo) {
   return buttonsOf(card).map(b => `<button class="reviews-btn${b.action === 'approve' ? ' primary' : ''}"
     data-run-act="${b.action}" data-run-id="${esc(card.id)}" data-version="${esc(card.version)}"${
       b.action === 'drop' ? ` data-ticket="${esc(card.ticket_id)}"` : ''}
-    data-fk="${where}:${b.action}:${esc(card.id)}">${esc(b.label)}</button>`).join('');
+    data-fk="${where}:${b.action}:${esc(card.id)}">${esc(b.label)}</button>`).join('') + moveHtml(card, where, repo);
 }
 
 // The line's colour: whose move it is, or how the run ended.
@@ -143,10 +160,11 @@ function since(card, now) {
   return ago ? `${ago} ago` : '';
 }
 
-// One card. `view`: {now, result (the last press's {state, text} on this card, or Working… while it waits)}.
+// One card. `view`: {now, result (the last press's {state, text} on this card, or Working… while it waits), repo (the move
+// target chosen on it)}.
 export function cardHtml(card, view) {
   const url = webUrl(card.ticket_url);
-  const buttons = buttonsHtml(card, 'card');
+  const buttons = buttonsHtml(card, 'card', view.repo);
   const result = view.result ? resultLineHtml(cardResult(view.result)) : '';
   return `<article class="reviews-card runs-card" tabindex="0" data-run-card="${esc(card.id)}" data-fk="row:${esc(card.id)}">
     <div class="reviews-card-head">${linkHtml('reviews-ticket', url, card.ticket_id, `tk:${card.id}`)}<span
@@ -199,11 +217,11 @@ export function caretAfter({ start, end, scrollTop, length }) {
   return { start: within(start), end: within(Math.max(start, end)), scrollTop };
 }
 
-// The panel of one run, from its detail. `view`: {now, result (the last press's, all of it), draft (the reply box's
+// The panel of one run, from its detail. `view`: {now, result (the last press's, all of it), repo (the move target chosen), draft (the reply box's
 // {text, version}, kept across redraws)}.
 export function panelHtml(detail, view) {
   const url = webUrl(detail.ticket_url);
-  const buttons = buttonsHtml(detail, 'panel');
+  const buttons = buttonsHtml(detail, 'panel', view.repo);
   const message = detail.has_text && detail.text
     ? `<pre class="report-content">${esc(detail.text)}</pre>${detail.shown_at
       ? `<div class="reviews-sub">sent ${esc(whenText(detail.shown_at))}</div>` : ''}`
@@ -244,7 +262,7 @@ export function takeAnswerHtml(answer) {
     + (answer.refused || []).map(line => resultLineHtml({ state: 'refused', text: line })).join('');
 }
 
-// ── the To do column: the operator's assigned tickets that Cleave does not take (/api/runs `todo`) ──
+// ── the Unsorted column (`todo` inside): the operator's assigned tickets that Cleave does not take (/api/runs `todo`) ──
 
 // When the project's list was read, or why the last read failed.
 export function todoReadLine(project, now) {
@@ -263,10 +281,13 @@ export function todoCardHtml(card, project, view) {
   const facts = [card.status, card.priority, card.issue_type].filter(Boolean).join(' · ');
   const offers = card.offers || [];
   let action = '';
+  const hide = card.answered ? '' : `<button class="reviews-btn ghost" data-todo-hide data-project="${esc(project)}"
+    data-key="${esc(card.key)}" data-fk="${esc(fk)}:hide">Hide</button>`;
   if (card.answered) {
     action = '';   // its press was answered and it left the list: the answer stays until the list is read again
   } else if (card.blocked) {
     action = `<div class="reviews-card-line">${esc(`labelled for ${card.blocked}, which is not on the skill flow`)}</div>`;
+    action += `<div class="runs-actions">${hide}</div>`;
   } else if (offers.length) {
     const several = offers.length > 1;
     const repo = several ? (offers.includes(view.repo) ? view.repo : '') : offers[0];
@@ -278,7 +299,10 @@ export function todoCardHtml(card, project, view) {
     action = `<div class="runs-actions">${choice}<button class="reviews-btn primary" data-todo-take
       data-project="${esc(project)}" data-key="${esc(card.key)}" data-repo="${esc(repo)}"${repo ? '' : ' disabled'}${
       into ? ` aria-label="Take into ${esc(into)}"` : ''}
-      data-fk="${esc(fk)}:take">Take</button>${into ? `<span class="runs-todo-into">into ${esc(into)}</span>` : ''}</div>`;
+      data-fk="${esc(fk)}:take">Take</button>${
+      into ? `<span class="runs-todo-into">into ${esc(into)}</span>` : ''}${hide}</div>`;
+  } else {
+    action = `<div class="runs-actions">${hide}</div>`;
   }
   const result = view.result ? resultLineHtml(cardResult(view.result)) : '';
   return `<article class="reviews-card runs-card runs-todo" data-todo-card="${esc(project)}:${esc(card.key)}">
@@ -300,4 +324,22 @@ export function todoWithAnswered(projects, kept) {
       .map(k => ({ ...k.card, answered: true }));
     return extra.length ? { ...p, cards: [...p.cards, ...extra] } : p;
   });
+}
+
+// The Hidden section under an organization's Unsorted list: collapsed (`open` keeps it open across redraws), each
+// hidden ticket with Unhide and the last press's answer (`results`: by card id, a Map of {state, text}). '' for none.
+// Hidden tickets are not counted anywhere.
+export function hiddenHtml(project, hidden, open, results) {
+  if (!hidden || !hidden.length) return '';
+  const rows = hidden.map(h => {
+    const res = results.get(`todo:${project}:${h.key}`);
+    return `<div class="runs-hidden-row">
+    <div class="reviews-card-head">${linkHtml('reviews-ticket', webUrl(h.url), h.key, `hid:${project}:${h.key}:key`)}<span
+      class="reviews-card-title">${esc(h.summary || h.key)}</span></div>${
+      res ? resultLineHtml(cardResult(res)) : ''}
+    <div class="runs-actions"><button class="reviews-btn" data-todo-unhide data-project="${esc(project)}"
+      data-key="${esc(h.key)}" data-fk="hid:${esc(project)}:${esc(h.key)}:unhide">Unhide</button></div></div>`;
+  }).join('');
+  return `<details class="runs-hidden" data-hidden-project="${esc(project)}"${open ? ' open' : ''}><summary>Hidden (${
+    hidden.length})</summary>${rows}</details>`;
 }
