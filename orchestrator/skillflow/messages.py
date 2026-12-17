@@ -7,6 +7,7 @@ the last carries the closing line and the buttons. The closing line offers only 
 run's state, or, where nothing can, says what Cleave does next and which message comes next."""
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -50,10 +51,15 @@ def relay(text: str, key: str) -> str:
     return relayed if len(text) <= RELAY_LIMIT else f"{relayed}\n{tr(_CUT)}"
 
 
+def repo_tag(repo_id: str) -> str:
+    """A Move button's name for its repo: Telegram's 64 bytes of data hold no repo id safely, and an index into the
+    targets would name another repo once the targets change."""
+    return hashlib.sha1(repo_id.encode()).hexdigest()[:8]
+
+
 def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) -> list[Button]:
     """The buttons of the run's message for what it `offers` (SkillActions.offers): Approve and Drop, Back to
-    Unsorted on a row of its own, and a Move a repo of `targets` on the row after. A Move's data names the repo by
-    its index in `targets`: Telegram's 64 bytes of data hold no repo name safely."""
+    Unsorted on a row of its own, and a Move a repo of `targets` (named by repo_tag) on the row after."""
     buttons = []
     if "approve" in offers:
         buttons.append(Button(tr("Approve"), f"sk_ok:{run.id}"))
@@ -62,8 +68,8 @@ def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) ->
     if "unsort" in offers:
         buttons.append(Button(tr("Back to Unsorted"), f"sk_un:{run.id}", row=1))
     if "move" in offers:
-        buttons.extend(Button(tr("Move → {repo}", repo=repo), f"sk_mv:{run.id}:{n}", row=2)
-                       for n, repo in enumerate(targets))
+        buttons.extend(Button(tr("Move → {repo}", repo=repo), f"sk_mv:{run.id}:{repo_tag(repo)}", row=2)
+                       for repo in targets)
     return buttons
 
 

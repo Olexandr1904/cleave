@@ -14,7 +14,8 @@ from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
 from orchestrator.skillflow.chat import SkillChat, run_subject
 from orchestrator.skillflow.messages import (
-    cleave_stop_message, interrupted_message, no_change_message, run_buttons, stop_message, waiting_message,
+    cleave_stop_message, interrupted_message, no_change_message, repo_tag, run_buttons, stop_message,
+    waiting_message,
 )
 from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.replies import OK_WORDS, SkillReplies
@@ -734,25 +735,53 @@ async def test_tap_unsort_takes_the_run_back_to_unsorted(tmp_path):
     assert moves.calls == [("unsort", run.id, "stopped")] and rig.store.run(run.id).state == "dropped"
 
 
-async def test_tap_move_index_resolves_target(tmp_path):
+def _move_tap(run, repo):
+    """The data of the run's Move button for `repo`, split as the Telegram adapter splits it."""
+    [button] = [b for b in run_buttons(run, ("move",), [repo])]
+    return button.action.split(":", 1)
+
+
+async def test_tap_move_resolves_its_repo(tmp_path):
     moves = FakeMoves()
     rig = Rig(tmp_path, moves=moves)
     run = rig.parked("no_change")
-    await rig.replies.handle_callback("sk_mv", f"{run.id}:0", CHAT, rig.message_id)
+    await rig.replies.handle_callback(*_move_tap(run, "parent"), CHAT, rig.message_id)
     assert moves.calls == [("move", run.id, "no_change", "parent", "")]
     assert rig.store.run(run.id).state == "dropped"
 
 
-@pytest.mark.parametrize("index", ["1", "", "x", "-1"])
-async def test_tap_move_index_out_of_range_answers_not_latest(tmp_path, index):
+async def test_tap_move_goes_to_its_repo_after_the_targets_reorder(tmp_path):
     moves = FakeMoves()
+    moves.target_list = ["parent", "web"]
     rig = Rig(tmp_path, moves=moves)
     run = rig.parked("stopped")
-    await rig.replies.handle_callback("sk_mv", f"{run.id}:{index}", CHAT, rig.message_id)
+    action, target = _move_tap(run, "web")       # drawn as the second target
+    moves.target_list = ["api", "web", "parent"]  # a repo added and the order changed since
+    await rig.replies.handle_callback(action, target, CHAT, rig.message_id)
+    assert moves.calls == [("move", run.id, "stopped", "web", "")]
+
+
+async def test_tap_move_to_a_repo_paused_since_does_nothing(tmp_path):
+    moves = FakeMoves()
+    moves.target_list = ["parent", "web"]
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("stopped")
+    action, target = _move_tap(run, "parent")
+    moves.target_list = ["web"]                  # parent paused since the message
+    await rig.replies.handle_callback(action, target, CHAT, rig.message_id)
     assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NOT_LATEST
 
 
-@pytest.mark.parametrize("action, target", [("sk_un", "{id}"), ("sk_mv", "{id}:0")])
+@pytest.mark.parametrize("tag", ["", "0", "x"])
+async def test_tap_move_with_no_repo_of_the_targets_answers_not_latest(tmp_path, tag):
+    moves = FakeMoves()
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("stopped")
+    await rig.replies.handle_callback("sk_mv", f"{run.id}:{tag}", CHAT, rig.message_id)
+    assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NOT_LATEST
+
+
+@pytest.mark.parametrize("action, target", [("sk_un", "{id}"), ("sk_mv", "{id}:%s" % repo_tag("parent"))])
 async def test_unsort_and_move_count_only_on_the_newest_message_that_asked(tmp_path, action, target):
     moves = FakeMoves()
     rig = Rig(tmp_path, moves=moves)

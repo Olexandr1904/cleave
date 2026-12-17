@@ -3,8 +3,8 @@ made one compare-and-set on the run.
 
 Approve (the button, or a reply that is an OK word), Drop, Back to Unsorted and Move count only on the run's newest
 message that went out with buttons, and not while a newer one waits in its outbox: an approval binds to what was
-shown. A Move names its repo by its index in the run's targets as they are at the tap. Any other reply is new
-information for the session, taken on any message of the run. Inside a plan review neither reaches the session: its
+shown. A Move names its repo (repo_tag), which must still be among the run's targets at the tap. Any other reply is
+new information for the session, taken on any message of the run. Inside a plan review neither reaches the session: its
 stop before code has not reached the operator yet. The runner alone saves run objects and sends outboxes: a
 change here is one SkillStore.claim, so a second tap finds nothing to take, and every answer is one SkillChat.answer,
 or a line of the run's live message (SkillChat.note). A run taken keeps Drop alone on the live message that asked
@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from orchestrator.reviewer.service import _where, utcnow
 from orchestrator.skillflow.actions import SkillActions, outcome_text
 from orchestrator.skillflow.chat import SkillChat
+from orchestrator.skillflow.messages import repo_tag
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import ENGLISH, N_, current_language, telegram_language, tr
@@ -95,11 +96,11 @@ class SkillReplies:
 
     async def handle_callback(self, action: str, target: str, chat_id: str, message_id: int) -> None:
         """A tap on Approve (sk_ok), Drop (sk_drop), Back to Unsorted (sk_un) or Move (sk_mv) of a run's message
-        `message_id`; `target` is the run's id, for Move "<run id>:<index into the run's targets>". A tap carries no
+        `message_id`; `target` is the run's id, for Move "<run id>:<repo_tag of the repo>". A tap carries no
         date of its own: no age rule. Never raises (cancellation aside)."""
         try:
             what = _TAPS.get(action)
-            run_id, _, index = target.partition(":") if what == "move" else (target, "", "")
+            run_id, _, tag = target.partition(":") if what == "move" else (target, "", "")
             run = None if what is None else self._store.run(run_id)
             with telegram_language(self._language_of("" if run is None else run.scope, chat_id)):
                 if what is None:
@@ -108,7 +109,7 @@ class SkillReplies:
                 elif run is None:
                     await self._chat.answer(None, chat_id, message_id, tr(_NOT_KNOWN))
                 else:
-                    await self._act(run, what, chat_id, message_id, index=index)
+                    await self._act(run, what, chat_id, message_id, tag=tag)
         except Exception as e:
             await self._internal_error(chat_id, message_id, e)
 
@@ -118,18 +119,18 @@ class SkillReplies:
         await self._chat.answer(None, chat_id, reply_to, text)
 
     async def _act(self, run: SkillRun, what: str, chat_id: str, message_id: int, text: str = "",
-                   index: str = "") -> None:
+                   tag: str = "") -> None:
         """`what` (approve, text, drop, unsort or move) on the run as read, or the answer why nothing is done; in the
-        current language, the run's. `index`: move's, into the run's targets."""
+        current language, the run's. `tag`: move's, the repo_tag of its repo."""
         # Correct only because no await falls between this read and the layer's claim: the daemon's one event loop
         # runs no tap or keeper cycle in between. Keep it that way, or the verdict can be claimed meanwhile.
         target = ""
         if what == "move":
-            targets = self._actions.targets(run)
-            if not index.isdigit() or int(index) >= len(targets):   # the targets changed since the message
+            # The repo the button named, among the targets as they are now; never another one.
+            target = next((repo for repo in self._actions.targets(run) if repo_tag(repo) == tag), "")
+            if not target:   # no longer a target since the message
                 await self._answer(run, chat_id, message_id, tr(_NOT_LATEST))
                 return
-            target = targets[int(index)]
         refusal = self._actions.refusal(run, what, target)
         if refusal is not None:
             await self._answer(run, chat_id, message_id, outcome_text(refusal))

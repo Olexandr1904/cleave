@@ -19,7 +19,7 @@ from orchestrator.skillflow import runner as runner_module
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, hook_command
 from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.checkout import CheckoutError
-from orchestrator.skillflow.messages import run_buttons
+from orchestrator.skillflow.messages import repo_tag, run_buttons
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX
 from orchestrator.skillflow.replies import SkillReplies
 from orchestrator.skillflow.runner import LOGIN_BACKOFF
@@ -1555,7 +1555,7 @@ async def test_no_change_message_has_buttons(tmp_path, monkeypatch):
     sent = rig.notifier.sent[-1]
     assert run.state == "no_change" and queued == [True]
     assert [(b.label, b.action) for b in sent.buttons] == [("Back to Unsorted", f"sk_un:{run.id}"),
-                                                           ("Move → parent", f"sk_mv:{run.id}:0")]
+                                                           ("Move → parent", f"sk_mv:{run.id}:{repo_tag('parent')}")]
     assert run.ask_message_ids == [sent.message_id]
 
 async def test_a_stop_offers_approve_drop_unsort_and_move(tmp_path):

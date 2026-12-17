@@ -1,12 +1,13 @@
 # tests/unit/test_skillflow_messages.py
 from __future__ import annotations
+import hashlib
 from dataclasses import replace
 from pathlib import Path
 import pytest
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.messages import (
     READER_FAILED, READER_NOT_KEPT, READER_UNREADABLE, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
-    no_change_message, run_buttons, pr_message, relay, result_note, review_already, review_findings,
+    no_change_message, repo_tag, run_buttons, pr_message, relay, result_note, review_already, review_findings,
     review_held_stop, review_none,
     review_not_made, review_passed, stop_message, stopped_with_change, waiting_message, worktree_left_line,
     wrote_code_message,
@@ -34,21 +35,25 @@ def test_run_buttons_for_stopped_with_targets():
     run = replace(RUN, state="stopped")
     buttons = run_buttons(run, ("approve", "text", "drop", "unsort", "move"), ["parent"])
     assert [b.label for b in buttons] == ["Approve", "Drop", "Back to Unsorted", "Move → parent"]
-    assert [b.action for b in buttons][2:] == ["sk_un:r1", "sk_mv:r1:0"]
+    assert [b.action for b in buttons][2:] == ["sk_un:r1", f"sk_mv:r1:{repo_tag('parent')}"]
 
 def test_run_buttons_for_no_change():
     run = replace(RUN, state="no_change")
     buttons = run_buttons(run, ("text", "close", "unsort", "move"), ["parent", "web"])
     assert [(b.label, b.action) for b in buttons] == [("Back to Unsorted", "sk_un:r1"),
-                                                      ("Move → parent", "sk_mv:r1:0"), ("Move → web", "sk_mv:r1:1")]
+                                                      ("Move → parent", f"sk_mv:r1:{repo_tag('parent')}"),
+                                                      ("Move → web", f"sk_mv:r1:{repo_tag('web')}")]
 
 def test_run_buttons_offer_no_move_without_move():
     assert [b.label for b in run_buttons(RUN, ("unsort",), ["parent"])] == ["Back to Unsorted"]
 
 def test_a_move_buttons_data_fits_telegrams_64_bytes():
     run = replace(RUN, id="f" * 32)
-    [button] = run_buttons(run, ("move",), [f"repo{n}" for n in range(100)])[-1:]
-    assert button.action == f"sk_mv:{'f' * 32}:99" and len(button.action.encode()) < 64
+    [button] = run_buttons(run, ("move",), ["a-repo-id-much-longer-than-anything-telegram-could-carry-" * 3])
+    assert len(button.action.encode()) < 64 and button.action.startswith(f"sk_mv:{'f' * 32}:")
+
+def test_repo_tag_is_eight_hex_characters_of_the_repos_sha1():
+    assert repo_tag("parent") == hashlib.sha1(b"parent").hexdigest()[:8] != repo_tag("web")
 
 def test_waiting_message_relays_the_text_unchanged():
     text = waiting_message(RUN, "План такий: …\nДай ок.", NOTES)
