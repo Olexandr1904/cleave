@@ -137,11 +137,20 @@ def commit_prompt(description: Path) -> str:
             f"`{description}`. Answer with one line when done.")
 
 
+# Seen live: a lint gate failed on findings the base branch already had, in a file the change did not touch; the
+# session declined each round by the skill's scope rule, so no branch built on that base could pass. The fake-tests
+# check reads only the files the branch changed, so it is left out.
+_BASE_FAILURE = ("A failure in code your change does not touch (the base branch already has it) is fixed too: the "
+                 "operator allows that edit. Make it a commit of its own, apart from the ticket's change, and name it "
+                 "in the PR description.")
+
+
 def fix_prompt(failures: list[GateResult], description: Path) -> str:
     """`description`: the absolute path of the PR description file."""
     blocks = [f"{f.name}: `{f.command}` exited {f.exit_code}\n{_fenced(f.output_tail.rstrip())}" for f in failures]
+    base = f" {_BASE_FAILURE}" if any(f.name != FAKE_TESTS for f in failures) else ""
     return ("Cleave's gates failed on the committed change:\n\n" + "\n\n".join(blocks) + "\n\n"
-            f"{_fix_instruction(failures)} Update `{description}` if what it says changed. "
+            f"{_fix_instruction(failures)}{base} Update `{description}` if what it says changed. "
             "Do not push. Answer with one line when done.")
 
 
