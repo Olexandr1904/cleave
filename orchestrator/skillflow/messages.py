@@ -27,6 +27,7 @@ TITLE_LIMIT = 200       # characters of a finding's title in a message
 ANSWER_LIMIT = 300      # characters of the author's answer line in a message
 WROTE_CODE = "the session wrote code before the plan was approved"     # a stop reason: plain English
 _WITH_CHANGE = "the skill stopped with a change in the worktree"     # a stop reason, before its condition
+_CONDITION_LIMIT = 200  # characters of the skill's stop condition in that reason: the card and /status show it
 READER_FAILED = N_("the reader's session failed")
 READER_UNREADABLE = N_("the reader's answer could not be read")
 READER_NOT_KEPT = N_("the reader's answer could not be saved")
@@ -113,7 +114,7 @@ def stop_condition(outcome: str) -> str:
 
 def stopped_with_change(condition: str) -> str:
     """The stop reason of the skill's stop with a change in the worktree: plain English, with its condition."""
-    return f"{_WITH_CHANGE}: {condition}" if condition else _WITH_CHANGE
+    return f"{_WITH_CHANGE}: {_cut(condition, _CONDITION_LIMIT)}" if condition else _WITH_CHANGE
 
 
 def stop_message(run: SkillRun, text: str, notes: Path, review: str = "") -> str:

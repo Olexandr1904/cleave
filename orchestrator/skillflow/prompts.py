@@ -4,6 +4,7 @@ do the work is the skill's own."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -139,18 +140,19 @@ def commit_prompt(description: Path) -> str:
 
 # Seen live: a lint gate failed on findings the base branch already had, in a file the change did not touch; the
 # session declined each round by the skill's scope rule, so no branch built on that base could pass. The fake-tests
-# check reads only the files the branch changed, so it is left out.
+# check gets it too: it reads the files changed since the base, so an earlier base fix's files are among them.
 _BASE_FAILURE = ("A failure the base branch already has, in code your change does not touch, is fixed too: the "
                  "operator allows that edit. Make it a separate commit on this branch, apart from the ticket's change "
                  "(never amend one into the other), and name it in the PR description.")
 
 
-def fix_prompt(failures: list[GateResult], description: Path) -> str:
-    """`description`: the absolute path of the PR description file."""
-    blocks = [f"{f.name}: `{f.command}` exited {f.exit_code}\n{_fenced(f.output_tail.rstrip())}" for f in failures]
-    base = f" {_BASE_FAILURE}" if any(f.name != FAKE_TESTS for f in failures) else ""
+def fix_prompt(failures: list[GateResult], description: Path, redact: Callable[[str], str]) -> str:
+    """`description`: the absolute path of the PR description file. Each gate's output is masked by `redact`; its
+    command is not: the session runs it."""
+    blocks = [f"{f.name}: `{f.command}` exited {f.exit_code}\n{_fenced(redact(f.output_tail).rstrip())}"
+              for f in failures]
     return ("Cleave's gates failed on the committed change:\n\n" + "\n\n".join(blocks) + "\n\n"
-            f"{_fix_instruction(failures)}{base} Update `{description}` if what it says changed. "
+            f"{_fix_instruction(failures)} {_BASE_FAILURE} Update `{description}` if what it says changed. "
             "Do not push. Answer with one line when done.")
 
 

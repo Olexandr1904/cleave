@@ -506,15 +506,15 @@ async def test_the_answer_turn_may_end_as_the_skills_stop(tmp_path):
     assert len(rig.notifier.sent) == 1 and "Plan review: 2 findings" in text and "why" in text
 
 
-async def test_the_answer_turns_stop_with_a_change_waits_in_the_commit_step(tmp_path):
+async def test_the_answer_turns_stop_with_a_change_is_code_written_before_the_plan_was_approved(tmp_path):
     rig = Rig(tmp_path, mode="manual", cleave=True,
               texts=[STOP, FINDINGS, answered("ACME-1 | stopped: low-confidence | needs user: yes\nwhy")])
     rig.plan("PLAN.md", "the fix")
     rig.checkout.changed = True
     run = await rig.go()
-    assert (run.state, run.phase) == ("stopped", "commit")
-    assert run.reason == "the skill stopped with a change in the worktree: low-confidence"
-    assert run.review["held"] == "" and "Plan review: 2 findings" in rig.notifier.sent[-1].text
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit", WROTE_CODE)
+    text = rig.notifier.sent[-1].text
+    assert run.review["held"] == "" and "Plan review: 2 findings" in text and "before the plan was approved" in text
 
 
 async def test_the_answer_turn_may_end_without_a_change(tmp_path):

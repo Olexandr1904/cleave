@@ -679,20 +679,23 @@ class SkillRunner(PublishSteps, ReviewSteps):
         if end.kind == "stop":
             # In the work step Approve only says ok to a stop: a change the skill stopped with would never be
             # published (seen live: a finished, committed change got "ok" turn after turn). A change that cannot be
-            # read against its base counts as none: the skill's stop still reaches the operator.
+            # read against its base, or whose worktree cannot be looked at (OSError), counts as none: the skill's
+            # stop still reaches the operator.
             try:
                 worktree = self._worktree(repo, run)
                 changed = (not self._refused_base(run) and not await self._base_gone(repo, run)
                            and await repo.checkout.has_change(worktree, self._base(repo, run)))
-            except CheckoutError:
+            except (CheckoutError, OSError):
                 changed = False
             if changed:
                 if review is not None:
+                    # As for a result with a change: the warning that code came before the plan's approval wins.
                     self._review_relayed(run, notes, "commit")
+                    reason = WROTE_CODE
                 else:
-                    run.phase = "commit"
-                await self._park(run, "stopped", stopped_with_change(stop_condition(run.outcome)),
-                                 lambda r: wrote_code_message(r, text, notes, review or ""), buttons=True)
+                    run.phase, reason = "commit", stopped_with_change(stop_condition(run.outcome))
+                await self._park(run, "stopped", reason, lambda r: wrote_code_message(r, text, notes, review or ""),
+                                 buttons=True)
                 return
             if review is not None:
                 self._review_relayed(run, notes, "work")

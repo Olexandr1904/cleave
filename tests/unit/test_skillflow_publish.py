@@ -567,14 +567,31 @@ async def test_a_token_in_a_gates_output_is_masked_in_the_stop_message(tmp_path)
     assert all(TOKEN not in m.text for m in rig.notifier.sent)
 
 async def test_a_token_across_a_cut_of_a_gates_output_is_masked_whole(tmp_path):
-    # The token starts 295 characters into a finding line (cut at 300), and the output's last 600 characters start
-    # inside it: cut before it is masked, its part on the kept side would show.
-    command = f"printf 'a.kt:1:1: %0285d%s end\\n%0585d' 0 '{TOKEN}' 0; exit 1"
+    # A token starts 295 characters into a finding line (cut at 300), and the output's last 600 characters start
+    # inside another: cut before it is masked, its part on the kept side would show.
+    command = f"printf 'a.kt:1:1: %0285d%s end\\n%0585d%s%0585d' 0 '{TOKEN}' 0 '{TOKEN}' 0; exit 1"
     rig = ready(tmp_path, gates={"test": command}, gate_rounds=0)
     run = await rig.go()
     text = rig.notifier.sent[-1].text
     assert run.state == "stopped" and f"a.kt:1:1: {'0' * 285}*** e" in text
     assert TOKEN[:5] not in text and TOKEN[10:] not in text          # "ghp_n" and "real_token"
+
+async def test_a_token_in_a_fix_turns_answer_is_masked_in_the_stop_message(tmp_path):
+    # The session quotes the gate's output back in its answer, and its fix turn commits nothing.
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", f"Not mine: remote https://x:{TOKEN}@github.com"],
+                gates={"test": f"echo remote https://x:{TOKEN}@github.com; exit 1"})
+    run = await rig.go()
+    assert run.reason == "gates still failing: test; the fix turn committed nothing"
+    assert "Not mine: remote https://x:***@github.com" in rig.notifier.sent[-1].text
+    assert all(TOKEN not in m.text for m in rig.notifier.sent)
+
+async def test_a_token_in_a_gates_output_is_masked_in_the_fix_request(tmp_path):
+    output = tmp_path / "test.txt"          # read by the gate: its command, which the session runs, holds no token
+    output.write_text(f"remote https://x:{TOKEN}@github.com\n")
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates={"test": f"cat {output}; exit 1"})
+    await rig.go()
+    prompt = rig.llm.calls[2]["prompt"]
+    assert "remote https://x:***@github.com" in prompt and TOKEN not in prompt
 
 async def test_approve_on_commit_asks_for_the_commit_again_and_gives_the_rounds_again(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", "Could not commit.", "Committed now.", "Tried.", "Again."],
@@ -1017,3 +1034,22 @@ async def test_finding_lines_in_the_stop_message_are_bounded(tmp_path):
     tail = output.read_text().rstrip()[-600:]
     block = text.split(f"lint: `{gate}` exited 1\n")[1].split(tail)[0].splitlines()
     assert block == [line[:300] for line in lines[:20]]
+
+async def test_a_finding_line_in_the_end_of_the_output_is_not_listed_again(tmp_path):
+    output = tmp_path / "lint.txt"
+    output.write_text("z" * 2000 + "\nsrc/Foo.kt:1:1: x [Rule]\n")
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    run = await rig.go()
+    assert run.state == "stopped" and rig.notifier.sent[-1].text.count("src/Foo.kt:1:1: x [Rule]") == 1
+
+async def test_the_cut_first_line_of_a_gates_output_is_not_a_finding(tmp_path):
+    # A gate's output is kept from its last 4000 characters on: its first line there is cut, here from
+    # "src/Foo.kt:12:3: x", and would name the wrong file.
+    tail = "o.kt:12:3: x\nsrc/Bar.kt:1:1: y\n"
+    tail += "z" * (3999 - len(tail)) + "\n"
+    output = tmp_path / "lint.txt"
+    output.write_text("src/Fo" + tail)
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert "src/Bar.kt:1:1: y" in text and "o.kt:12:3: x" not in text

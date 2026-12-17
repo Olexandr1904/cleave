@@ -13,7 +13,7 @@ import httpx
 from orchestrator.pr_writes import pr_title, tracker_writes_for_pr
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.checkout import CheckoutError
-from orchestrator.skillflow.gates import failing, gate_commands, run_gates
+from orchestrator.skillflow.gates import _OUTPUT_TAIL, failing, gate_commands, run_gates
 from orchestrator.skillflow.messages import pr_message, relay
 from orchestrator.skillflow.models import PUBLISH_PHASES, SkillRun
 from orchestrator.skillflow.prompts import CUT_PREFIX, DESCRIPTION_FILE, commit_prompt, fix_prompt
@@ -38,15 +38,19 @@ FORGE_ERRORS = (RuntimeError, httpx.HTTPError)    # what the GitHub adapter rais
 
 
 def _gate_detail(failures: list[GateResult], redact: Callable[[str], str]) -> str:
-    """Each failing gate's command and exit code, the first lines of its output that name a file and a line, and
-    the end of its output, for the stop message, masked by `redact`."""
+    """Each failing gate's command and exit code, the lines that name a file and a line in the end of its output
+    before its last _GATE_TAIL characters, and those characters, for the stop message, masked by `redact`."""
     blocks = []
     for f in failures:
         # Redact before cutting, so a token straddling the cut cannot leak in part.
-        output = redact(f.output_tail)
-        findings = [line.strip()[:_FINDING_CHARS] for line in output.splitlines() if _FINDING.search(line)]
+        output = redact(f.output_tail).rstrip()
+        tail, before = output[-_GATE_TAIL:], output[:-_GATE_TAIL]       # a finding in the tail shows there already
+        if len(f.output_tail) >= _OUTPUT_TAIL:
+            # The output was cut, most likely mid-line: its first line could name a wrong file.
+            before = before.partition("\n")[2]
+        findings = [line.strip()[:_FINDING_CHARS] for line in before.splitlines() if _FINDING.search(line)]
         blocks.append("\n".join([redact(f"{f.name}: `{f.command}` exited {f.exit_code}"), *findings[:_FINDING_LINES],
-                                 output.rstrip()[-_GATE_TAIL:]]))
+                                 tail]))
     return "\n\n".join(blocks)
 
 
@@ -106,7 +110,7 @@ class PublishSteps:
             names = ", ".join(f.name for f in failures)
             detail = _gate_detail(failures, repo.checkout.redact)
             if answer:
-                detail += f"\n\n{relay(answer, run.ticket_id)}"
+                detail += f"\n\n{relay(repo.checkout.redact(answer), run.ticket_id)}"
             # A fix turn that committed nothing (it declined a finding outside the change, say, or asked the operator)
             # leaves the same commit: more rounds would only run the same gates on it again. The one run after it is
             # kept for a gate that fails now and then.
@@ -116,7 +120,8 @@ class PublishSteps:
                 raise Stop(f"gates still failing after {run.gate_round} rounds: {names}", detail)
             failed_on = judged
             run.gate_round += 1
-            answer = await self._publish_turn(repo, run, fix_prompt(failures, self._description_path(repo, run)))
+            answer = await self._publish_turn(
+                repo, run, fix_prompt(failures, self._description_path(repo, run), repo.checkout.redact))
             await self._check_commit(repo, run, answer)
         run.gated_sha = judged
         run.phase = "push"

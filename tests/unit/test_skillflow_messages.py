@@ -8,7 +8,8 @@ from orchestrator.skillflow.messages import (
     READER_FAILED, READER_NOT_KEPT, READER_UNREADABLE, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
     no_change_message, parked_buttons, pr_message, relay, result_note, review_already, review_findings,
     review_held_stop, review_none,
-    review_not_made, review_passed, stop_message, waiting_message, worktree_left_line, wrote_code_message,
+    review_not_made, review_passed, stop_message, stopped_with_change, waiting_message, worktree_left_line,
+    wrote_code_message,
 )
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.planreview import Answer
@@ -69,6 +70,10 @@ def test_a_deferral_to_another_day_names_the_day():
 ])
 def test_the_stop_condition_is_the_outcome_without_its_stopped(outcome, first):
     assert stop_message(replace(RUN, outcome=outcome), "t", NOTES).splitlines()[0] == f"{header(RUN)} {first}"
+
+def test_a_long_stop_condition_is_cut_in_the_reason_of_a_stop_with_a_change():
+    # The reason shows on the card, in /status and on the message's first line.
+    assert stopped_with_change("c" * 400) == f"the skill stopped with a change in the worktree: {'c' * 200}…"
 
 # The first line says what happened and whether the operator must act now: a long message goes out in parts, and its
 # closing line is on the last. The closing line offers only what the bot accepts in the run's state (waiting, stopped

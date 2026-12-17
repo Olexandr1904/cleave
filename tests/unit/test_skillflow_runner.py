@@ -118,8 +118,9 @@ async def test_a_reply_to_a_skills_stop_with_a_change_goes_to_the_session(tmp_pa
 
 @pytest.mark.parametrize("unchanged", [
     lambda r: setattr(r.checkout, "change_error", CheckoutError("boom")),
+    lambda r: setattr(r.checkout, "change_error", PermissionError("denied")),
     lambda r: setattr(r.checkout, "changed", False),
-], ids=["not-read", "no-change"])
+], ids=["not-read", "no-access", "no-change"])
 async def test_a_skills_stop_whose_worktree_is_not_read_stops_as_before(tmp_path, unchanged):
     rig = Rig(tmp_path, texts=[TOO_LARGE])
     unchanged(rig)
