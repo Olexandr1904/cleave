@@ -746,7 +746,7 @@ class _RecordingIntake:
     def __init__(self):
         self.taken: list[tuple[str, str]] = []
 
-    async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit):
+    async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit, carry=None, handoff=""):
         self.taken.append((ticket.id, f"{project_id}/{repo_id}"))
         if not repo_cfg.skill_flow_set:
             return SimpleNamespace(run=None, reason=f"no skill runner serves {project_id}/{repo_id}")
