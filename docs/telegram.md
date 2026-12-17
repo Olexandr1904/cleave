@@ -113,7 +113,7 @@ The switches are stored in `~/CleaveData/reviewer/reviewer.db` and survive resta
 
 ### The status summary
 
-The summary has the mode, the uptime and `Last Jira poll`, when a tracker last answered the [label scan](skill-flow.md#when-a-ticket-is-taken) (or, for a [label-free organization](labels.md#a-label-free-organization), the To do column's read). Then comes a block of the [skill runs](skill-flow.md): those that wait for you, a line each with what it waits on (`a question`, `stopped: <reason>`, `stopped by the skill`, `interrupted by a restart`, `no change: <outcome>`), and those that work, by key on one line. A run with a PR is not counted. No block when no run waits or works; `Skill runs: not read (<error>)` when the runs cannot be read.
+The summary has the mode, the uptime and `Last Jira poll`, when a tracker last answered the [label scan](skill-flow.md#when-a-ticket-is-taken) (or, for a [label-free organization](labels.md#a-label-free-organization), the Unsorted column's read). Then comes a block of the [skill runs](skill-flow.md): those that wait for you, a line each with what it waits on (`a question`, `stopped: <reason>`, `stopped by the skill`, `interrupted by a restart`, `no change: <outcome>`), and those that work, by key on one line. A run with a PR is not counted. No block when no run waits or works; `Skill runs: not read (<error>)` when the runs cannot be read.
 
 ```
 Cleave Status

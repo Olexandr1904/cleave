@@ -1,6 +1,6 @@
 # Skill flow
 
-The skill flow works a ticket in one `claude` session that runs a skill: one of Cleave's own two ([Cleave's skills](#cleaves-skills)) or the repo's own. It is Cleave's only flow: every repo whose YAML has a `skill_flow` section is served on it ([Configuration](#configuration)). Cleave takes the repo's tickets itself, by their trigger labels, when you name one, or from the dashboard's To do column, and a run ends as an ordinary PR, with the tracker writes made. GitHub and GitLab repos. See [Taking a ticket and publishing its PR](#taking-a-ticket-and-publishing-its-pr).
+The skill flow works a ticket in one `claude` session that runs a skill: one of Cleave's own two ([Cleave's skills](#cleaves-skills)) or the repo's own. It is Cleave's only flow: every repo whose YAML has a `skill_flow` section is served on it ([Configuration](#configuration)). Cleave takes the repo's tickets itself, by their trigger labels, when you name one, or from the dashboard's Unsorted column, and a run ends as an ordinary PR, with the tracker writes made. GitHub and GitLab repos. See [Taking a ticket and publishing its PR](#taking-a-ticket-and-publishing-its-pr).
 
 You steer the session from Telegram: its questions and stops come to you, and your reply goes back to the same session. Cleave is the conveyor around the skill: it brings the ticket in, relays the session's messages, runs its own gates, pushes, and opens the PR. How to fix or implement is the skill's: Cleave's prompts name the skill, its arguments and facts about the host, nothing else.
 
@@ -10,7 +10,7 @@ Before the first run, do the one-time host steps in [deploy/README.md](../deploy
 
 ## When a run is created
 
-The label scan, `analyze ACME-1` and the To do column's **Take** create the runs, and each fetches the ticket's files from the tracker itself. See [When a ticket is taken](#when-a-ticket-is-taken).
+The label scan, `analyze ACME-1` and the Unsorted column's **Take** create the runs, and each fetches the ticket's files from the tracker itself. See [When a ticket is taken](#when-a-ticket-is-taken).
 
 - **Skill:** `bug_skill` when the ticket's issue type is one of `bug_types` (any case), else `task_skill`. Only the Jira adapter fills in the issue type: a ticket from another tracker always gets `task_skill`.
 - **Model:** the ticket's `model-*` label ([labels.md](labels.md#model-selection-labels)), else the global default model (the dashboard's Settings view) when the ticket is taken; a model label Cleave does not understand gets a tracker comment that says which labels were ignored.
@@ -284,7 +284,7 @@ The label scan takes the repo's tickets. It runs beside the skill runner, every 
 2. Of those, it keeps the tickets routed to a served repo whose tickets are running (`tickets pause` or `tickets pause app` holds them).
 3. It takes them one at a time, in that order, until the project's queue is full (below). Before each take it asks again whether the repo's tickets are running, so a `tickets pause` sent while the scan works stops the takes after it.
 
-A tracker that fails costs only its own project the cycle (`Label scan of <project> failed: …` in the log). The `Last Jira poll` line of `/status` says when a tracker last answered the scan, or the [To do](dashboard.md#to-do) read of a label-free organization, which the scan never reads.
+A tracker that fails costs only its own project the cycle (`Label scan of <project> failed: …` in the log). The `Last Jira poll` line of `/status` says when a tracker last answered the scan, or the [Unsorted](dashboard.md#unsorted) read of a label-free organization, which the scan never reads.
 
 A take goes in this order, each step done before the next:
 
@@ -336,16 +336,16 @@ The answer has `Queued 1 ticket(s) for analysis: ACME-1` for the keys taken and 
 | `ACME-1: ticket not fetched` | `ticket.md` could not be written: the tracker did not answer. Nothing was stored; send it again. |
 | `ACME-1: no skill runner serves acme/app` | The ticket is routed to a repo the daemon does not serve: the repo has no `skill_flow` section, it was skipped at start (its startup line says why), or its project was added while the daemon runs (served after a restart). |
 | `ACME-1: not found, or its repo is not on the skill flow` | No tracker knows the key, or the ticket carries no repo's label and is of no label-free organization; and every key on a daemon that serves no repo (a dry run, say). |
-| `SHOP-1: Initech works without labels — take it from To do, where you pick the repo.` | A ticket of a label-free organization (Initech here) that it cannot place: its latest run's repo is not served, or it has none, and the organization does not serve exactly one repo; or two label-free organizations read its Jira project. Take it from [To do](dashboard.md#to-do), where you pick the repo. |
+| `SHOP-1: Initech works without labels — take it from To do, where you pick the repo.` | A ticket of a label-free organization (Initech here) that it cannot place: its latest run's repo is not served, or it has none, and the organization does not serve exactly one repo; or two label-free organizations read its Jira project. Take it from [Unsorted](dashboard.md#unsorted), where you pick the repo. |
 | `SHOP-1: not a ticket of Initech` | **Take again** in a label-free organization: the key is not of the organization's Jira project (`project_key`). |
 | `SHOP-1: not found` | A ticket of a label-free organization the daemon has no tracker for; or, on **Take again**, one the organization's tracker did not return. |
 | `ACME-1: internal error (<class>)` | An error in Cleave; the log has `Skill run not taken for ACME-1 (acme/app): …`. |
 
-### From the dashboard's To do column
+### From the dashboard's Unsorted column
 
-A third way in, beside the label scan and `analyze`: the [Tickets view's To do column](dashboard.md#to-do) lists your Jira tickets in the To Do category that Cleave does not take, and its **Take** adds the trigger labels and the repo's label to the ticket in Jira, then takes it as `analyze` does. Only served repos are offered. The list is read with the Jira account Cleave signs in with, so it is that account's tickets. A Trello project has no To do column.
+A third way in, beside the label scan and `analyze`: the [Tickets view's Unsorted column](dashboard.md#unsorted) lists your Jira tickets in the To Do category that Cleave does not take, and its **Take** adds the trigger labels and the repo's label to the ticket in Jira, then takes it as `analyze` does. Only served repos are offered. The list is read with the Jira account Cleave signs in with, so it is that account's tickets. A Trello project has no Unsorted column.
 
-In a [label-free organization](labels.md#a-label-free-organization) To do is the way in: every card offers every served repo of the organization, and **Take** writes no label. It takes the ticket straight into the repo picked on the card (`ManualTake.take_into`), under the same pauses, answered `Taken.` or `Not taken: <why>.` ([To do](dashboard.md#to-do)). A refused Take puts the card back, to be taken again, unless the ticket has a run by then (`Not taken: already has a run (queued).`, say), in this organization or in another that reads the same Jira project (`Not taken: Shop A already has a run for it.`): it is not offered again while that run has not ended, and To do leaves such a ticket out at its next read. The label scan never reads the organization, so it never races this Take ([Known limits](#known-limits)).
+In a [label-free organization](labels.md#a-label-free-organization) Unsorted is the way in: every card offers every served repo of the organization, and **Take** writes no label. It takes the ticket straight into the repo picked on the card (`ManualTake.take_into`), under the same pauses, answered `Taken.` or `Not taken: <why>.` ([Unsorted](dashboard.md#unsorted)). A refused Take puts the card back, to be taken again, unless the ticket has a run by then (`Not taken: already has a run (queued).`, say), in this organization or in another that reads the same Jira project (`Not taken: Shop A already has a run for it.`): it is not offered again while that run has not ended, and Unsorted leaves such a ticket out at its next read. The label scan never reads the organization, so it never races this Take ([Known limits](#known-limits)).
 
 ### What the run publishes
 
@@ -398,6 +398,7 @@ A run has a card in the dashboard's [Tickets view](dashboard.md#tickets-view): *
 
 - A run with a PR goes to Done and stays there: Cleave does not follow it to its merge. From there the PR is run from the [Reviews view](dashboard.md#reviews-view): the card links there when reviewer mode serves the repo, else to the PR on the forge.
 - A run that ended without a change (`no_change`) stays In progress until you reply to it or close it. **Close** is the dashboard's alone (the run's Telegram message has no such button): the run becomes `dropped` with the reason `closed by the operator`, its worktree is removed as any dropped run's, and nothing is written to the tracker.
+- A parked run that was never pushed has **Back to Unsorted** and, when its organization has another served repo, **Move to** a repo of it: the ticket goes back to Unsorted as it was, or into the other repo, and the run becomes `dropped` ([Back to Unsorted and Move](#back-to-unsorted-and-move)).
 - The field under the board takes tickets by key, as `analyze` does ([Taking a ticket by hand](#taking-a-ticket-by-hand)), and a Done card that was dropped or failed has **Take again** when its key has the shape the field takes (`ACME-1`). Both are there only when the daemon serves a repo. In a label-free organization Take again takes the ticket into the card's repo (its run's), and writes no label; a labelled project's Take again takes it by key, as the field does.
 
 To list every run, whatever its age, use the query in [Where things live on the host](#where-things-live-on-the-host).
@@ -574,6 +575,40 @@ After Approve or a reply, the message that asked keeps **Drop** alone while the 
 
 **From the dashboard.** Approve, Drop and a reply on a run's card in the [Tickets view](dashboard.md#tickets-view) go by the same rules and the table above, and give the same answers, in English on the card. One rule differs: in place of the run's newest message, a press is held by the card it was made on, which carries the time the run entered its state; a run that has changed state since is refused (`The run has moved on since this card was drawn; nothing was done.`). So a reply sent from the dashboard has no age limit. Approve also needs the run's message that asks to be out in Telegram. The card adds **Close** for a `no_change` run: the run ends as `dropped` (`closed by the operator`), answered `Closed. Nothing was pushed.` or with Drop's words for a pushed branch. A press that did something gets one line in the log of the run's live message, in the run's language: `🖥 Dashboard: Approve — Approved — the session goes on.`
 
+### Back to Unsorted and Move
+
+Two more ways to end a run that has gone to the wrong place: a ticket of another app of the same Jira project, a repo that has nothing to change for it. Both take a run that is parked and never pushed, and both put the run to `dropped`.
+
+- **Back to Unsorted** takes the ticket out of its repo and puts it back as it was before Cleave took it. The ticket is listed in the dashboard's [Unsorted](dashboard.md#unsorted) column at the next assigned poll (at most `interval_seconds`), since it is still assigned to you and has no run that has not ended.
+- **Move to `<repo>`** ends the run and takes the ticket into another repo of the same organization. Only the organization's other served repos whose tickets are not paused are targets; with none, no Move is offered.
+
+**Which runs.** The run is `waiting`, `stopped`, `interrupted` or `no_change`, and nothing of it was pushed (`pushed` is false and it has no push branch). Otherwise the press is refused, nothing is written, and the answer is `This run pushed <branch>; use Drop instead; nothing was done.` (Drop is the only way out for a run whose branch may be on the forge). The other refusals are those of Close: a run in another state answers its state, a newer message of the run still going out answers `This run's newest message has not gone out yet; nothing was done. Wait for it.`, and a run whose repo is no longer in its project answers `This ticket cannot leave <repo> from here; nothing was done.` A Move to a repo that is not a target (any more) answers `<repo> cannot take this ticket now; nothing was done.`, and one with no repo picked `Pick a repo to move the ticket to; nothing was done.`
+
+**Back to Unsorted.** The run is claimed first (`dropped`, reason `back to unsorted by the operator`), so a second press finds nothing to take. Then the tracker writes, in this order:
+
+1. **The label.** In a labelled organization the run's repo label (`tracker_label`) is removed from the ticket; the trigger labels stay. A label-free organization wrote none, so none is removed.
+2. **The comment**, written by Cleave in English (the session's own text, in your language, is not posted):
+   - a `no_change` run: `Cleave: <repo> has nothing to change for this ticket (<outcome>). The ticket is back in its earlier status.`, with no parentheses when the run has no outcome;
+   - any other state: `Cleave stopped work on this ticket in <repo>. The ticket is back in its earlier status.`
+
+   The skill's status line, when the run has one, follows after a blank line. `<repo>` is the repo's id.
+3. **The status.** The ticket goes back to the status it had before Cleave moved it to in progress, which the intake recorded with the run (the move walks `transition_via`, as every status move does). When that recorded status is the in-progress status (a run made by Take again, say) the ticket goes to `statuses.todo` instead, because an in-progress ticket would never be listed in Unsorted. A run stored without the fact has no status written.
+
+Every write is best effort and none is tried again, as with the PR writes: the run stays `dropped` whatever they do. A write that fails is named after the answer, `Back in Unsorted. Not done: label not removed: HTTPStatusError 403; status not restored: HTTPStatusError 400.`, and in the line of the run's Telegram message, so you can finish the ticket by hand. The failures are `label not removed`, `comment not posted`, `status not restored` and `no tracker` (the organization has none).
+
+**Move.** The run is claimed (`dropped`, reason `moved to <repo> by the operator`). Then:
+
+1. **The label swap** (a labelled organization): the old repo's label is removed and the target's added. A label-free organization writes none.
+2. **The take.** The ticket is taken into the target as `analyze` takes it (in a label-free organization straight into the repo, as Unsorted's Take does), under the same pauses and refusals. The status stays In Progress. The new run gets the old run's recorded status, so a Back to Unsorted after the Move still restores the status from before the first take.
+3. **`handoff.md`.** The old session's last text goes into `ticket/handoff.md` in the new run's directory, beside the ticket files the first prompt already points the session at: the repo it came from, its outcome and that text. It stays in your language: nothing of it goes to the tracker.
+
+The answer is `Moved to <repo>; a new run is queued.` When the take is refused or raises (a paused repo, a ticket another organization runs), or the labels could not be swapped (in a labelled organization the take routes by them, so it is not tried), Move finishes as Back to Unsorted does, so that the ticket is not left in neither place: the target's label is removed again, the comment is posted and the status restored. The answer is `Not moved to <repo>: <reason>. The ticket is back in Unsorted.` When the take answered but made no run in the target (another run is about to work on the ticket), nothing is undone and the answer is `Not moved to <repo>: taken into another repo, not <repo>.` Failed writes are named after the answer as above (`label not added`, ...).
+
+**Where the buttons are.**
+
+- **Telegram.** A run's message that asks (`waiting`, `stopped`, `interrupted`) has, besides Approve and Drop, **Back to Unsorted** on a row of its own and, on the row after, one **Move → `<repo>`** per target; the message of a `no_change` run, which had no buttons, gets those two alone, and its closing line names them. A button's data is `sk_un:<run id>`, and `sk_mv:<run id>:<tag>` with the tag of the repo (the first 8 hex digits of the SHA-1 of its id, as Telegram keeps only 64 bytes). A tap is checked as Drop's: it counts only on the run's newest message with buttons (`That is not this run's latest message; nothing was done. Use the newest one.`), and a Move's tag must still name one of the run's targets at the tap, else the same answer. The outcome settles the message as Drop's does, with its answer as the line of its log.
+- **The dashboard.** The run's card has **Back to Unsorted** and **Move to** with a picker of the targets ([Buttons](dashboard.md#buttons)). The line `🖥 Dashboard: Back to Unsorted — Back in Unsorted.` (or `Move`) goes to the run's live message.
+
 ### `/status`
 
 The summary of [`/status`](telegram.md#the-status-summary) ends with a block of the runs that wait for you, with each one's key and what it waits on, and the runs that work, by key on one line. A run with a PR is not counted: nothing there tells an open PR from a merged one.
@@ -675,7 +710,7 @@ sqlite3 -readonly ~/CleaveData/reviewer/reviewer.db "SELECT count(*) FROM skill_
 - **A dropped or released run's local branch stays in the checkout.** Removing the worktree does not delete its branch.
 - **A ticket with a `pr_open` run is not run again.** `analyze` refuses it (`already has a run (pr_open)`), and nothing ends such a run: neither Approve nor Drop is taken in that state. A `no_change` run is dropped only after a reply has set it working again (see [Taking a ticket by hand](#taking-a-ticket-by-hand)), or closed on the dashboard ([The run's card on the dashboard](#the-runs-card-on-the-dashboard)).
 - **A run with a PR is not followed to its merge.** Its card goes to Done on the dashboard and stays there, whether the PR is open, merged or closed; the PR is followed in the Reviews view when reviewer mode serves its repo.
-- **A To do Take that races the label scan.** Take labels the ticket and then takes it; when the label scan takes it in between, the take refuses it as `already has a run (queued)`, and the card answers `Labelled; not taken: already has a run (queued). The label scan takes it when it can.`: the run exists, under In progress.
+- **An Unsorted Take that races the label scan.** Take labels the ticket and then takes it; when the label scan takes it in between, the take refuses it as `already has a run (queued)`, and the card answers `Labelled; not taken: already has a run (queued). The label scan takes it when it can.`: the run exists, under In progress.
 - **Other open PRs.** The open PRs that carry the ticket key, listed in the host notes, are read from one page of 100 open PRs (merge requests on GitLab).
 - **Switched off.** When the daemon serves no repo (none has a `skill_flow` section, every such repo is skipped at start, or a dry run) but Telegram is on, a reply to an old skill-run or comparison message, and a tap on one of their buttons, is answered `The skill flow is off on this daemon; nothing was done.` in the chat's language, and is never read as a command. This holds once the daemon's database has any such message; a daemon that never sent one reads every reply as before.
 - **The look for a repo's own skills can say "none" wrongly in two rare cases.** `/add-project` and the dashboard's wizard read `.claude` through the forge's API: on GitHub, a `.claude` of more than 1,000 entries (the most the forge lists for a directory) may hide its `skills`; on GitLab, a `.claude` that is a symbolic link to a directory is not listed. After "none" neither asks a skill question, and both write Cleave's two; when you know the repo has skills of its own, set `bug_skill` and `task_skill` in the repo's YAML by hand.

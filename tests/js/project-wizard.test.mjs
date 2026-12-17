@@ -371,7 +371,7 @@ test('preselection: what opening the wizard does to the form', () => {
 
 test('jiraNote: the Jira check\'s note while the URL and the key are the ones checked', () => {
   const jira = newProjectForm().tracker.jira;
-  const text = 'Organization initech also reads ACME: your assigned tickets will be listed in both To do columns.';
+  const text = 'Organization initech also reads ACME: your assigned tickets will be listed in both Unsorted columns.';
   const note = { url: jira.url, key: jira.project_key, text };
   assert.equal(W.jiraNote(note, jira), text);
   assert.equal(W.jiraNote(null, jira), '', 'no check yet');
