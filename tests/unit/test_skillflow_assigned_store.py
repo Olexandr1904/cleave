@@ -81,3 +81,34 @@ def test_a_damaged_row_is_skipped(store, caplog):
     with caplog.at_level(logging.WARNING):
         assert [t.key for t in store.listed("acme")] == ["ACME-2"]
     assert "ACME-1" in caplog.text
+
+
+def test_hide_moves_ticket_out_of_list(store):
+    store.replace("acme", [_ticket("ACME-1"), _ticket("ACME-2")], T0)
+    assert store.hide("acme", "ACME-1", T1) is True
+    assert [t.key for t in store.listed("acme")] == ["ACME-2"]
+    assert store.hidden("acme") == [_ticket("ACME-1")]
+    assert store.hidden("acme")[0].summary == "Fix ACME-1"
+    assert store.hidden_keys("acme") == {"ACME-1"}
+
+
+def test_hide_unlisted_is_false(store):
+    store.replace("acme", [_ticket("ACME-1")], T0)
+    assert store.hide("acme", "ACME-9", T1) is False
+    assert store.hidden("acme") == []
+
+
+def test_unhide_removes_row(store):
+    store.replace("acme", [_ticket("ACME-1")], T0)
+    store.hide("acme", "ACME-1", T1)
+    assert store.unhide("acme", "ACME-1") is True
+    assert store.unhide("acme", "ACME-1") is False
+    assert store.hidden("acme") == []
+
+
+def test_hidden_is_ordered_by_hidden_at_and_per_project(store):
+    store.replace("acme", [_ticket("ACME-1"), _ticket("ACME-2")], T0)
+    store.hide("acme", "ACME-2", T0)
+    store.hide("acme", "ACME-1", T1)
+    assert [t.key for t in store.hidden("acme")] == ["ACME-2", "ACME-1"]
+    assert store.hidden("other") == []

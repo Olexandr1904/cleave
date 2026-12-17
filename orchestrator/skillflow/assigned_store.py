@@ -1,5 +1,5 @@
-"""AssignedStore: each project's To do list (the operator's assigned tickets Cleave does not take) and its last read,
-in reviewer.db. Written by the assigned poll, read by the Tickets view, claimed by its Take."""
+"""AssignedStore: each project's To do list (the operator's assigned tickets Cleave does not take), its hidden
+tickets and its last read, in reviewer.db. Written by the assigned poll, read by the Tickets view, claimed by its Take."""
 from __future__ import annotations
 
 import json
@@ -99,6 +99,40 @@ class AssignedStore:
             self._conn.execute(
                 "INSERT OR IGNORE INTO assigned_tickets (project, key, position, data) VALUES (?, ?, ?, ?)",
                 (project, ticket.key, position, _dump(ticket)))
+
+    def hide(self, project: str, key: str, now: str) -> bool:
+        """Move a listed ticket out of the list into the hidden ones, in one transaction against a poll's replace.
+        False when it is not listed."""
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                found = self._conn.execute(
+                    "DELETE FROM assigned_tickets WHERE project = ? AND key = ? RETURNING data",
+                    (project, key)).fetchone()
+                if found is not None:
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO hidden_tickets (project, key, data, hidden_at) VALUES (?, ?, ?, ?)",
+                        (project, key, found[0], now))
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            return found is not None
+
+    def unhide(self, project: str, key: str) -> bool:
+        """Forget a hidden ticket (the next poll lists it again). False when it was not hidden."""
+        with self._lock:
+            found = self._conn.execute(
+                "DELETE FROM hidden_tickets WHERE project = ? AND key = ? RETURNING key", (project, key)).fetchone()
+        return found is not None
+
+    def hidden(self, project: str) -> list[AssignedTicket]:
+        rows = self._conn.execute(
+            "SELECT key, data FROM hidden_tickets WHERE project = ? ORDER BY hidden_at, key", (project,)).fetchall()
+        return [t for t in (_readable(project, key, data) for key, data in rows) if t is not None]
+
+    def hidden_keys(self, project: str) -> set[str]:
+        return {row[0] for row in self._conn.execute("SELECT key FROM hidden_tickets WHERE project = ?", (project,))}
 
     def _set_read(self, project: str, read_at: str, now: str, error: str) -> None:
         self._conn.execute(

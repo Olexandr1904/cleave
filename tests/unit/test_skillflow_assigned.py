@@ -438,3 +438,11 @@ async def test_a_labelled_projects_poll_leaves_the_report_to_the_label_scan(rig,
     acme.tickets = [ticket("ACME-1")]
     await poll.cycle()
     assert acme.reads == 1 and polled == []
+
+
+async def test_poll_skips_hidden_keys(rig, acme):
+    acme.tickets = [ticket("ACME-1"), ticket("ACME-2")]
+    await rig.poll().cycle()
+    assert rig.store.hide("acme", "ACME-1", NOW.isoformat())
+    await rig.poll().cycle()
+    assert list(listed(rig)) == ["ACME-2"]

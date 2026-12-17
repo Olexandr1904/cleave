@@ -129,8 +129,10 @@ class AssignedPoll:
             return
         if is_label_free(project):
             self._on_polled()   # the label scan, which says so for a labelled project, never reads this one
+        hidden = self._store.hidden_keys(project_id)
         kept = [stored for stored in (ticket_of(t, project, project_id, self._served) for t in tickets)
-                if stored is not None and not has_run(self._runs, self._projects, project_id, stored.key)]
+                if stored is not None and stored.key not in hidden
+                and not has_run(self._runs, self._projects, project_id, stored.key)]
         self._store.replace(project_id, kept[:TODO_LIMIT], self._now().isoformat())
 
 
