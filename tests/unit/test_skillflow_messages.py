@@ -363,6 +363,24 @@ def test_a_published_stops_pr_message_leaves_the_status_and_the_tickets_update_t
     assert pr_message(STOPPED, GATES, tracker=tracker, cut=cut, update=update) == expected
 
 
+def test_a_published_stop_with_no_condition_names_none(catalogue_uk):
+    # A bare "ACME-1 | stopped | …" status line: the skill named no condition.
+    bare = replace(STOPPED, outcome="stopped", status_line="ACME-1 | stopped | needs user: yes")
+
+    def built():
+        return [pr_message(bare, GATES, tracker=[], update=UPDATE),
+                pr_message(bare, GATES, tracker=PROBLEMS[1:], update=UPDATE)]
+    made, failed = built()
+    assert ('\nTracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
+            " stopped.\n") in made
+    assert "\nTracker: the status is left as it is: the skill stopped.\n" in failed
+    with telegram_language("uk"):
+        ukrainian = built()
+    for en, uk in zip([made, failed], ukrainian):
+        assert "()" not in en and "()" not in uk
+        assert {line for line, other in zip(en.splitlines(), uk.splitlines()) if line == other} <= {bare.status_line}
+
+
 def test_in_ukrainian_a_published_stops_lines_are_translated_and_the_update_is_the_models(catalogue_uk):
     def built():
         return [pr_message(STOPPED, GATES, tracker=[tr(t) for t in tracker] if tracker else tracker, cut=cut,

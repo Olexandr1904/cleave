@@ -147,7 +147,9 @@ def commit_prompt(description: Path, ticket_files: tuple[Path, Path] | None = No
                  f"English: to `{comment}`, a few lines for the ticket on what this PR does and what it leaves open; "
                  f"to `{update}`, how the operator should update the ticket (its summary, description, a split, its "
                  "status). Cleave posts the first to the ticket with the PR link and sends the second to the "
-                 "operator; it does not move the ticket. ")
+                 "operator; it does not move the ticket. Cleave cannot run this ticket again once its PR is open, so "
+                 "work that remains needs a ticket of its own: say so in the update. Put any text meant to be pasted "
+                 "into the ticket (a new summary, say) in inline code. ")
     return text + "Answer with one line when done."
 
 

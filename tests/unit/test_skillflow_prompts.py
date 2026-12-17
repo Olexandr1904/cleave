@@ -308,4 +308,6 @@ def test_a_published_stops_commit_prompt_asks_for_the_tickets_comment_and_update
         f"English: to `{COMMENT}`, a few lines for the ticket on what this PR does and what it leaves open; to "
         f"`{UPDATE}`, how the operator should update the ticket (its summary, description, a split, its status). "
         "Cleave posts the first to the ticket with the PR link and sends the second to the operator; it does not move "
-        "the ticket. Answer with one line when done.")
+        "the ticket. Cleave cannot run this ticket again once its PR is open, so work that remains needs a ticket of "
+        "its own: say so in the update. Put any text meant to be pasted into the ticket (a new summary, say) in inline "
+        "code. Answer with one line when done.")

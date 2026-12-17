@@ -146,15 +146,12 @@ TEXTS: dict[str, str] = {
         'Трекер: коментар "PR opened" і перехід на рев\'ю зроблено.',
     "Tracker: {problem}": "Трекер: {problem}",
     "Tracker: none configured.": "Трекер: не налаштовано.",
-    'Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill stopped'
-    " ({condition}).":
-        'Трекер: коментар "PR opened" з тим, що робить PR, зроблено; статус залишено як є: skill зупинився'
-        " ({condition}).",
+    'Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: {stopped}.':
+        'Трекер: коментар "PR opened" з тим, що робить PR, зроблено; статус залишено як є: {stopped}.',
     "Suggested ticket update (make it by hand):": "Пропоноване оновлення тікета (зробіть вручну):",
     "{header} — PR opened, ticket update left to you: {url}":
         "{header} — PR відкрито, оновлення тікета за вами: {url}",
-    "Tracker: the status is left as it is: the skill stopped ({condition}).":
-        "Трекер: статус залишено як є: skill зупинився ({condition}).",
+    "Tracker: the status is left as it is: {stopped}.": "Трекер: статус залишено як є: {stopped}.",
     "The suggested ticket update could not be read.": "Пропоноване оновлення тікета не вдалося прочитати.",
     'Check the ticket and make the "PR opened" comment, with ticket-comment.md from the notes, only if it is missing;'
     " leave the status: the PR is not the whole ticket.":
@@ -164,6 +161,8 @@ TEXTS: dict[str, str] = {
     " the whole ticket. Cleave does not try it again.":
         'Зробіть коментар "PR opened" вручну з ticket-comment.md із теки нотаток, а статус не змінюйте: PR — не весь'
         " тікет. Cleave його не повторює.",
+    "the skill stopped ({condition})": "skill зупинився ({condition})",
+    "the skill stopped": "skill зупинився",
 }
 
 NOUNS: dict[str, tuple[str, str, str]] = {}

@@ -175,17 +175,18 @@ def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | N
     results = ", ".join(f"{g.name} {'ok' if g.passed else f'exit {g.exit_code}'}" for g in gates)
     gates_line = tr("Gates: {results}", results=results or tr("none configured"))
     stop, condition = is_stop_outcome(run.outcome), stop_condition(run.outcome)
+    # A bare "stopped" outcome names no condition: empty brackets would read as one lost.
+    stopped = tr("the skill stopped ({condition})", condition=condition) if condition else tr("the skill stopped")
     if tracker:
         first = tr("{header} — PR opened, tracker writes left to you: {url}", header=header(run), url=run.pr_url)
         writes = [tr("Tracker: {problem}", problem=problem) for problem in tracker]
         if stop:
-            writes.append(tr("Tracker: the status is left as it is: the skill stopped ({condition}).",
-                             condition=condition))
+            writes.append(tr("Tracker: the status is left as it is: {stopped}.", stopped=stopped))
     elif stop:
         first = tr("{header} — PR opened, ticket update left to you: {url}", header=header(run), url=run.pr_url)
         writes = [tr("Tracker: none configured.") if tracker is None
                   else tr('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it'
-                          " is: the skill stopped ({condition}).", condition=condition)]
+                          " is: {stopped}.", stopped=stopped)]
     else:
         first = tr("{header} — PR opened, nothing to do now: {url}", header=header(run), url=run.pr_url)
         writes = [tr("Tracker: none configured.") if tracker is None
