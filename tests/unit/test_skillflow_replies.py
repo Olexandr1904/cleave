@@ -797,3 +797,17 @@ async def test_unsort_without_the_moves_is_refused(rig):
     await rig.replies.handle_callback("sk_un", run.id, CHAT, rig.message_id)
     assert rig.store.run(run.id).state == "stopped" and "cannot leave app" in rig.answers[-1]
 
+
+
+async def test_tap_move_on_a_dropped_run_answers_its_state(tmp_path):
+    moves = FakeMoves()
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("dropped")
+    await rig.replies.handle_callback(*_move_tap(run, "parent"), CHAT, rig.message_id)
+    assert moves.calls == [] and "finished (dropped)" in rig.answers[-1]
+
+
+async def test_tap_move_without_the_moves_answers_unmovable(rig):
+    run = rig.parked("stopped")
+    await rig.replies.handle_callback(*_move_tap(run, "parent"), CHAT, rig.message_id)
+    assert rig.store.run(run.id).state == "stopped" and "cannot leave app" in rig.answers[-1]

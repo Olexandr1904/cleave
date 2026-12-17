@@ -1557,6 +1557,7 @@ async def test_no_change_message_has_buttons(tmp_path, monkeypatch):
     assert [(b.label, b.action) for b in sent.buttons] == [("Back to Unsorted", f"sk_un:{run.id}"),
                                                            ("Move → parent", f"sk_mv:{run.id}:{repo_tag('parent')}")]
     assert run.ask_message_ids == [sent.message_id]
+    assert sent.text.endswith("Back to Unsorted returns the ticket, Move sends it to another repo.")
 
 async def test_a_stop_offers_approve_drop_unsort_and_move(tmp_path):
     rig = Rig(tmp_path, texts=["ACME-1 | stopped: low-confidence | needs user: no"])
@@ -1569,3 +1570,17 @@ async def test_without_actions_no_change_has_no_buttons(tmp_path):
     rig = Rig(tmp_path, texts=[RESULT])
     run = await rig.go()
     assert run.state == "no_change" and rig.notifier.sent[-1].buttons is None and run.ask_message_ids == []
+
+@pytest.mark.parametrize("texts, buttons", [
+    (["ACME-1 | stopped: low-confidence | needs user: no"], ["Approve", "Drop"]),
+    ([RESULT], None),
+], ids=["stopped", "no_change"])
+async def test_actions_without_moves_offer_what_they_did_before(tmp_path, texts, buttons):
+    """main's wiring until the moves are set: a layer without TicketMoves."""
+    rig = Rig(tmp_path, texts=texts)
+    rig.runner.set_actions(SkillActions(rig.store, rig.chat, rig.runner.wake, moves=None))
+    run = await rig.go()
+    sent = rig.notifier.sent[-1]
+    assert (None if sent.buttons is None else [b.label for b in sent.buttons]) == buttons
+    if buttons is None:
+        assert run.ask_message_ids == [] and sent.text.endswith("A reply resumes the session with what you add.")

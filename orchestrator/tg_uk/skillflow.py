@@ -27,6 +27,12 @@ TEXTS: dict[str, str] = {
         "{header} — {outcome} (без змін): публікувати нічого, від вас зараз нічого не потрібно",
     "No worktree at {path}.": "Немає worktree у {path}.",
     "A reply resumes the session with what you add.": "Відповідь продовжить сесію з тим, що ви додасте.",
+    "A reply resumes the session with what you add; Back to Unsorted returns the ticket, Move sends it to another"
+    " repo.":
+        "Відповідь продовжить сесію з тим, що ви додасте; «Назад у Unsorted» повертає тікет, «Перенести» відправляє"
+        " його в інший репозиторій.",
+    "A reply resumes the session with what you add; Back to Unsorted returns the ticket.":
+        "Відповідь продовжить сесію з тим, що ви додасте; «Назад у Unsorted» повертає тікет.",
     "{header} — PR opened, nothing to do now: {url}": "{header} — PR відкрито, від вас зараз нічого не потрібно: {url}",
     "{header} — PR opened, tracker writes left to you: {url}":
         "{header} — PR відкрито, записи в трекер — за вами: {url}",

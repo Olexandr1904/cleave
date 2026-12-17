@@ -366,12 +366,15 @@ class SkillRunner(PublishSteps, ReviewSteps):
         """The buttons of the run's message that asks, as the run is once that message is out: `rest` still to go,
         and the message the one that asked (its ids are not known yet). Without the actions, Approve and Drop on a
         parked run."""
+        return run_buttons(run, *self._offered(run, rest)) or None
+
+    def _offered(self, run: SkillRun, rest: list[dict]) -> tuple[tuple[str, ...], list[str]]:
+        """What a message of the run that asks offers, and Move's targets, as the run is once that message is out
+        (see _buttons)."""
         if self._actions is None:
-            offers, targets = ("approve", "drop") if run.state in PARKED_STATES else (), []
-        else:
-            sent = replace(run, outbox=rest, ask_message_ids=[0])
-            offers, targets = self._actions.offers(sent), self._actions.targets(sent)
-        return run_buttons(run, offers, targets) or None
+            return ("approve", "drop") if run.state in PARKED_STATES else (), []
+        sent = replace(run, outbox=rest, ask_message_ids=[0])
+        return self._actions.offers(sent), self._actions.targets(sent)
 
     async def sweep_dropped(self) -> None:
         """Remove the worktree of each dropped run, and of each released open PR, not cleaned yet,
@@ -735,7 +738,9 @@ class SkillRunner(PublishSteps, ReviewSteps):
                 self._review_relayed(run, notes, "work")
             # Back to Unsorted and Move: Approve has nothing to move on.
             await self._park(run, "no_change", "", lambda r: no_change_message(r, text, notes, missing,
-                                                                                review=review or ""), buttons=True)
+                                                                                review=review or "",
+                                                                                offers=self._offered(r, [])[0]),
+                             buttons=True)
             return
         if review is not None:
             # Nothing is published and no note says it will be: Approve publishes the change from the commit step,

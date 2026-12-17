@@ -175,13 +175,21 @@ def result_note(run: SkillRun, text: str, notes: Path) -> str:
 
 
 def no_change_message(run: SkillRun, text: str, notes: Path, missing_worktree: Path | None = None,
-                      review: str = "") -> str:
-    """`missing_worktree`: the worktree path Cleave looked in and found nothing at, which is why it saw no change."""
+                      review: str = "", offers: Sequence[str] = ()) -> str:
+    """`missing_worktree`: the worktree path Cleave looked in and found nothing at, which is why it saw no change.
+    `offers`: what the message's buttons offer (run_buttons), which its closing line names."""
     first = tr("{header} — {outcome} (no change): nothing to publish, nothing to do now", header=header(run),
                outcome=run.outcome)
     if missing_worktree is not None:
         first = f"{first}\n{tr('No worktree at {path}.', path=missing_worktree)}"
-    return _relaying(run, first, text, notes, tr("A reply resumes the session with what you add."), review)
+    if "unsort" in offers and "move" in offers:
+        closing = tr("A reply resumes the session with what you add; Back to Unsorted returns the ticket, Move sends"
+                     " it to another repo.")
+    elif "unsort" in offers:
+        closing = tr("A reply resumes the session with what you add; Back to Unsorted returns the ticket.")
+    else:
+        closing = tr("A reply resumes the session with what you add.")
+    return _relaying(run, first, text, notes, closing, review)
 
 
 def pr_message(run: SkillRun, gates: list[GateResult], *, tracker: list[str] | None = None, cut: bool = False,

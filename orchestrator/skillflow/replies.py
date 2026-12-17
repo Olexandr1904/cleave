@@ -126,6 +126,11 @@ class SkillReplies:
         # runs no tap or keeper cycle in between. Keep it that way, or the verdict can be claimed meanwhile.
         target = ""
         if what == "move":
+            # Move's refusals but its target's first (they are unsort's): a dropped run answers its state, a layer
+            # without the moves that it cannot move.
+            if (refusal := self._actions.refusal(run, "unsort")) is not None:
+                await self._answer(run, chat_id, message_id, outcome_text(refusal))
+                return
             # The repo the button named, among the targets as they are now; never another one.
             target = next((repo for repo in self._actions.targets(run) if repo_tag(repo) == tag), "")
             if not target:   # no longer a target since the message

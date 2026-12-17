@@ -164,6 +164,17 @@ def test_a_no_change_without_a_worktree_says_so():
     assert text.splitlines()[-2] == f"Notes: {NOTES}"
     assert "No worktree" not in no_change_message(run, "t", NOTES)
 
+@pytest.mark.parametrize("offers, closing", [
+    ((), "A reply resumes the session with what you add."),
+    (("text", "close"), "A reply resumes the session with what you add."),
+    (("text", "close", "unsort"), "A reply resumes the session with what you add; Back to Unsorted returns the"
+                                  " ticket."),
+    (("text", "close", "unsort", "move"), "A reply resumes the session with what you add; Back to Unsorted returns"
+                                          " the ticket, Move sends it to another repo."),
+], ids=["no-buttons", "no-moves", "unsort", "unsort-and-move"])
+def test_a_no_change_closing_line_names_its_buttons(offers, closing):
+    assert no_change_message(replace(RUN, outcome="fixed"), "t", NOTES, offers=offers).splitlines()[-1] == closing
+
 @pytest.mark.parametrize("outcome, first", [
     ("_stopped_: low-confidence", "— stopped, waiting for you: low-confidence"),
     ("__stopped__: x", "— stopped, waiting for you: x"),
