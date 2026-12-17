@@ -57,8 +57,13 @@ def read_turn_end(text: str, key: str) -> TurnEnd:
     status = parse_status_line(text, key)
     if status is None:
         return TurnEnd("waiting")
-    kind = "stop" if _STOP.match(status.outcome) else "result"
+    kind = "stop" if is_stop_outcome(status.outcome) else "result"
     return TurnEnd(kind, status)
+
+
+def is_stop_outcome(outcome: str) -> bool:
+    """Whether a status line's outcome is the skill's stop: "stopped: <condition>", in any markup."""
+    return _STOP.match(outcome) is not None
 
 
 def _first_line(text: str) -> str:

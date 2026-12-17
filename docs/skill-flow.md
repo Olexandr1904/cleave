@@ -582,14 +582,15 @@ Working (1): ACME-3
 
 ## What Cleave checks before it publishes
 
-After a result with a change, Cleave asks the session to commit by the repo's convention and to write the PR description to `<notes_dir>/PR_DESCRIPTION.md` in the main checkout. Then:
+After a result with a change, Cleave asks the session to commit by the repo's convention and to write the PR description to `<notes_dir>/PR_DESCRIPTION.md` in the main checkout. A run published from the skill's stop (its outcome is the skill's stop: Approve on `the skill stopped with a change in the worktree: <condition>`, or on `the session wrote code before the plan was approved` after an answer that was a stop) has a PR that is not the whole ticket, so the same turn also writes two files beside the PR description, in English: `ticket-comment.md`, a few lines for the ticket on what the PR does and what it leaves open, and `ticket-update.md`, how you should update the ticket (its summary, description, a split, its status). Any other run is not asked for them. Then:
 
 1. **The commit check**, in the ticket's worktree:
    - the change is on a named branch, not the base branch;
    - that branch was not on the forge at the prepare's fetch (`the change is on <branch>, which is already on the forge and is not this run's`): a branch someone else pushed, a colleague's that carries the key or a release branch, is never pushed to, not even after the run's own push. The one exception is the branch of the run's last push, which it pushes to again: also when that push was reported failed or was cut by a restart, since it may have landed all the same;
    - the worktree is clean: nothing modified or untracked;
    - the branch has at least one commit past `origin/<base>`;
-   - the PR description file is there, is not a symbolic link (one is refused: it could lead to any file the daemon can read, and the text is published) and is not empty.
+   - the PR description file is there, is not a symbolic link (one is refused: it could lead to any file the daemon can read, and the text is published) and is not empty;
+   - for a run published from the skill's stop, `ticket-comment.md` and `ticket-update.md` are there by the same rules: `the ticket comment file is a symlink`, `the ticket comment file is missing` (also when it is empty), `the ticket update file is a symlink`, `the ticket update file is missing`.
 
    A problem stops the run in its commit step (`commit check failed: …`); Approve asks the session for the commit again.
 2. **Cleave's gates** on that commit: the `test`, `lint` and `build` commands, each through `/bin/sh -c` in the worktree, with the session's environment (no token), one hour each, judged by exit code. Then the check for tests that read source files as text instead of testing behaviour, on the files the branch changed.
@@ -610,7 +611,8 @@ Everything is under the directory of `reviewer.db`: `~/CleaveData/reviewer/` by 
   skill/
     repos/acme/app/                    the skill checkout, made by the wizard or by hand
       ai_instructions/ACME-1/          notes_dir: ticket/, the skill's notes, PLAN_REVIEW.md, REPORT.md,
-                                       PR_DESCRIPTION.md
+                                       PR_DESCRIPTION.md (and, for a published stop, ticket-comment.md
+                                       and ticket-update.md)
       .claude/worktrees/ACME-1/        worktree_dir: the ticket's worktree, made by the skill
     repos/acme/app.courier.git/        Cleave's courier
     build-slot.sock                    the build slot the sessions' builds wait for (served by the daemon)

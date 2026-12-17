@@ -1071,3 +1071,63 @@ async def test_a_finding_line_split_by_the_tails_cut_is_not_listed_with_a_cut_nu
     await rig.go()
     text = rig.notifier.sent[-1].text
     assert "23:4: x [Rule]" in text and "src/Foo.kt:1" not in text
+
+
+# --- a published skill stop: the commit turn writes the ticket's comment and update ---
+
+TOO_LARGE = "ACME-1 | stopped: too-large | tested: partial | review: - | needs user: yes"
+
+
+def ticket_file(rig, name, text):
+    """A file the commit turn writes beside the PR description."""
+    (rig.notes / name).write_text(text)
+
+
+async def approve_a_stop_with_a_change(rig):
+    """The skill stops with a change in the worktree; Approve on that park runs the publish steps."""
+    from orchestrator.skillflow.replies import SkillReplies
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    run = await rig.go()
+    assert (run.state, run.phase) == ("stopped", "commit")
+    await replies.handle_callback("sk_ok", run.id, run.chat_id, rig.notifier.sent[-1].message_id)
+    return await rig.go()
+
+
+async def test_a_published_stop_writes_the_tickets_comment_and_update_and_goes_on_to_its_gates(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    ticket_file(rig, "ticket-comment.md", "Measures the ANR."); ticket_file(rig, "ticket-update.md", "Split it.")
+    run = await approve_a_stop_with_a_change(rig)
+    prompt = rig.llm.calls[1]["prompt"]
+    assert f"`{rig.notes / 'ticket-comment.md'}`" in prompt and f"`{rig.notes / 'ticket-update.md'}`" in prompt
+    assert run.state == "pr_open" and "Gates: test ok" in rig.notifier.sent[-1].text
+
+
+def _symlinked(rig, name):
+    secret = rig.checkout.path.parent.parent / ".env"   # the rig's secret path, outside the notes directory
+    secret.write_text(f"GITHUB_TOKEN={TOKEN}\n")
+    (rig.notes / name).symlink_to(secret)
+
+
+@pytest.mark.parametrize("write, reason", [
+    (lambda rig: None, "the ticket comment file is missing"),
+    (lambda rig: ticket_file(rig, "ticket-comment.md", "  \n"), "the ticket comment file is missing"),
+    (lambda rig: ticket_file(rig, "ticket-comment.md", "c"), "the ticket update file is missing"),
+    (lambda rig: (ticket_file(rig, "ticket-comment.md", "c"), ticket_file(rig, "ticket-update.md", "\n")),
+     "the ticket update file is missing"),
+    (lambda rig: _symlinked(rig, "ticket-comment.md"), "the ticket comment file is a symlink"),
+    (lambda rig: (ticket_file(rig, "ticket-comment.md", "c"), _symlinked(rig, "ticket-update.md")),
+     "the ticket update file is a symlink"),
+], ids=["no-comment", "blank-comment", "no-update", "blank-update", "symlinked-comment", "symlinked-update"])
+async def test_a_published_stop_without_the_tickets_comment_or_update_stops_in_the_commit_step(tmp_path, write, reason):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    write(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit", f"commit check failed: {reason}")
+    assert pushes(rig) == 0 and rig.vcs.opened == [] and all(TOKEN not in m.text for m in rig.notifier.sent)
+
+
+async def test_a_fixed_run_is_asked_for_no_ticket_comment_or_update(tmp_path):
+    rig = ready(tmp_path, gates={"test": "true"})
+    run = await rig.go()
+    assert run.state == "pr_open" and "ticket-comment.md" not in rig.llm.calls[1]["prompt"]
+    assert "ticket-update.md" not in rig.llm.calls[1]["prompt"]

@@ -101,6 +101,8 @@ async def test_a_skills_stop_with_a_change_waits_in_the_commit_step(tmp_path):
 async def test_approve_publishes_a_skills_stop_with_a_change(tmp_path):
     rig = Rig(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
     rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]; rig.write_description("d")
+    # The commit turn of a published stop also writes these beside the description.
+    (rig.notes / "ticket-comment.md").write_text("c"); (rig.notes / "ticket-update.md").write_text("u")
     replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
     run = await rig.go()
     await replies.handle_callback("sk_ok", run.id, run.chat_id, rig.notifier.sent[-1].message_id)

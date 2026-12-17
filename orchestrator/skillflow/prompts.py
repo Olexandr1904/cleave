@@ -15,6 +15,10 @@ from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.planreview import REVIEW_FILE
 
 DESCRIPTION_FILE = "PR_DESCRIPTION.md"
+# A PR published from the skill's stop is not the whole ticket: its commit turn also writes, beside the PR
+# description, what the ticket is told and how the operator should update the ticket.
+TICKET_COMMENT_FILE = "ticket-comment.md"
+TICKET_UPDATE_FILE = "ticket-update.md"
 # Seen live: a session took the bare "Continue where you stopped." as consent and went past its stop before code.
 CONTINUE = ("Continue where you stopped.\nThis message is Cleave's, not the operator's: it answers nothing and approves "
             "nothing. A stop or question of the skill's for the operator still comes.")
@@ -130,12 +134,21 @@ def review_answer_prompt(review_text: str, notes_rel: str, files: tuple[str, ...
     ])
 
 
-def commit_prompt(description: Path) -> str:
-    """`description`: the absolute path of the PR description file."""
-    return ("Cleave will now publish this change. Commit it in the ticket's worktree by the repo's commit convention, "
+def commit_prompt(description: Path, ticket_files: tuple[Path, Path] | None = None) -> str:
+    """`description`: the absolute path of the PR description file. `ticket_files`: for a run published from the
+    skill's stop, the absolute paths of the ticket comment and ticket update files it also asks for."""
+    text = ("Cleave will now publish this change. Commit it in the ticket's worktree by the repo's commit convention, "
             "as the skill's part on committing says, with every file of the change included and nothing left "
             "modified or untracked. Do not push. Then write the PR description, as the skill describes it, to "
-            f"`{description}`. Answer with one line when done.")
+            f"`{description}`. ")
+    if ticket_files:
+        comment, update = ticket_files
+        text += ("The skill stopped before the ticket was done, so this PR is not the whole ticket. Also write, in "
+                 f"English: to `{comment}`, a few lines for the ticket on what this PR does and what it leaves open; "
+                 f"to `{update}`, how the operator should update the ticket (its summary, description, a split, its "
+                 "status). Cleave posts the first to the ticket with the PR link and sends the second to the "
+                 "operator; it does not move the ticket. ")
+    return text + "Answer with one line when done."
 
 
 # Seen live: a lint gate failed on findings the base branch already had, in a file the change did not touch; the

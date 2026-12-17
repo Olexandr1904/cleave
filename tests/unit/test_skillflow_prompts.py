@@ -5,8 +5,9 @@ from pathlib import Path
 from config.schemas import SkillFlowConfig
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.models import SkillRun
-from orchestrator.skillflow.prompts import (CONTINUE, CUT_PREFIX, DESCRIPTION_FILE, END_RULE, STOP_LINE, HostFacts,
-                                            commit_prompt, first_prompt, fix_prompt, reader_prompt, resume_prompt,
+from orchestrator.skillflow.prompts import (CONTINUE, CUT_PREFIX, DESCRIPTION_FILE, END_RULE, STOP_LINE,
+                                            TICKET_COMMENT_FILE, TICKET_UPDATE_FILE, HostFacts, commit_prompt,
+                                            first_prompt, fix_prompt, reader_prompt, resume_prompt,
                                             review_answer_prompt)
 
 NOW = "2026-11-16T10:00:00+00:00"
@@ -287,3 +288,24 @@ def test_a_rule_chosen_base_says_the_checkout_holds_the_default_branch():
 def test_the_reader_is_told_the_checkout_holds_the_default_branch():
     assert f"\n- {CHECKOUT_NOTE}.\n" in reader(base_branch="feature/ACME-1", default_branch="develop")
     assert "The checkout's working tree" not in reader(default_branch="develop")
+
+# --- a published skill stop: the commit turn asks for the ticket's comment and update ---
+
+COMMENT = DESCRIPTION.with_name("ticket-comment.md")
+UPDATE = DESCRIPTION.with_name("ticket-update.md")
+COMMIT = ("Cleave will now publish this change. Commit it in the ticket's worktree by the repo's commit convention, as "
+          "the skill's part on committing says, with every file of the change included and nothing left modified or "
+          "untracked. Do not push. Then write the PR description, as the skill describes it, to "
+          f"`{DESCRIPTION}`. ")
+
+def test_the_commit_prompt_without_the_ticket_files_is_as_before():
+    assert commit_prompt(DESCRIPTION) == f"{COMMIT}Answer with one line when done."
+
+def test_a_published_stops_commit_prompt_asks_for_the_tickets_comment_and_update():
+    assert (TICKET_COMMENT_FILE, TICKET_UPDATE_FILE) == ("ticket-comment.md", "ticket-update.md")
+    assert commit_prompt(DESCRIPTION, (COMMENT, UPDATE)) == (
+        f"{COMMIT}The skill stopped before the ticket was done, so this PR is not the whole ticket. Also write, in "
+        f"English: to `{COMMENT}`, a few lines for the ticket on what this PR does and what it leaves open; to "
+        f"`{UPDATE}`, how the operator should update the ticket (its summary, description, a split, its status). "
+        "Cleave posts the first to the ticket with the PR link and sends the second to the operator; it does not move "
+        "the ticket. Answer with one line when done.")

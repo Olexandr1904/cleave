@@ -16,7 +16,15 @@ from orchestrator.skillflow.checkout import CheckoutError
 from orchestrator.skillflow.gates import _OUTPUT_TAIL, failing, gate_commands, run_gates
 from orchestrator.skillflow.messages import pr_message, relay
 from orchestrator.skillflow.models import PUBLISH_PHASES, SkillRun
-from orchestrator.skillflow.prompts import CUT_PREFIX, DESCRIPTION_FILE, commit_prompt, fix_prompt
+from orchestrator.skillflow.prompts import (
+    CUT_PREFIX,
+    DESCRIPTION_FILE,
+    TICKET_COMMENT_FILE,
+    TICKET_UPDATE_FILE,
+    commit_prompt,
+    fix_prompt,
+)
+from orchestrator.skillflow.status import is_stop_outcome
 from orchestrator.skillflow.steps import Stop, session_failed
 from orchestrator.tg_i18n import tr
 
@@ -57,6 +65,17 @@ def _gate_detail(failures: list[GateResult], redact: Callable[[str], str]) -> st
     return "\n\n".join(blocks)
 
 
+def _published_text(path: Path) -> str:
+    """The text of a notes file the session wrote for Cleave to publish; "" when there is none. A symlink is never
+    read: it can lead to any file the daemon can read, and the text is published."""
+    if path.is_symlink():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 class PublishSteps:
     """The commit, gates and push steps of SkillRunner (a mixin): it uses the host's _turn, _save, _park, _emit,
     _env, _worktree, _notes_rel, _base, _base_gone, _check_base, _slot, _from_deferred, _tracker_for and
@@ -79,9 +98,14 @@ class PublishSteps:
         await self._push(repo, run, passed)
 
     async def _commit(self, repo: SkillRepo, run: SkillRun) -> None:
-        """The session commits the change and writes the PR description; once that passes the commit check, the
-        gates start with all their rounds."""
-        text = await self._publish_turn(repo, run, commit_prompt(self._description_path(repo, run)))
+        """The session commits the change and writes the PR description, and for a run published from the skill's
+        stop the ticket comment and update files; once that passes the commit check, the gates start with all their
+        rounds."""
+        ticket = None
+        if is_stop_outcome(run.outcome):
+            ticket = (self._ticket_path(repo, run, TICKET_COMMENT_FILE),
+                      self._ticket_path(repo, run, TICKET_UPDATE_FILE))
+        text = await self._publish_turn(repo, run, commit_prompt(self._description_path(repo, run), ticket))
         await self._check_commit(repo, run, text)
         run.phase, run.gate_round = "gates", 0
 
@@ -240,8 +264,9 @@ class PublishSteps:
 
     async def _commit_problem(self, repo: SkillRepo, run: SkillRun) -> tuple[str, str]:
         """(branch, problem): the change on a branch Cleave may push (none already on the forge but the one this
-        run's last push went to), everything committed and past the base, and the PR description written; the
-        problem is "" when there is none."""
+        run's last push went to), everything committed and past the base, and the PR description written, with the
+        ticket comment and update files for a run published from the skill's stop; the problem is "" when there is
+        none."""
         base = self._base(repo, run)
         try:
             if gone := await self._base_gone(repo, run):
@@ -273,21 +298,28 @@ class PublishSteps:
             return branch, "the PR description file is a symlink"
         if not self._description(repo, run).strip():
             return branch, "the PR description file is missing"
+        if is_stop_outcome(run.outcome):
+            for name, what in ((TICKET_COMMENT_FILE, "ticket comment"), (TICKET_UPDATE_FILE, "ticket update")):
+                if self._ticket_path(repo, run, name).is_symlink():
+                    return branch, f"the {what} file is a symlink"
+                if not self._ticket_text(repo, run, name).strip():
+                    return branch, f"the {what} file is missing"
         return branch, ""
 
     def _description(self, repo: SkillRepo, run: SkillRun) -> str:
-        """The PR description the session wrote in the main checkout; "" when there is none. A symlink is never
-        read: it can lead to any file the daemon can read, and the text is published."""
-        path = self._description_path(repo, run)
-        if path.is_symlink():
-            return ""
-        try:
-            return path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return ""
+        """The PR description the session wrote in the main checkout; "" when there is none."""
+        return _published_text(self._description_path(repo, run))
 
     def _description_path(self, repo: SkillRepo, run: SkillRun) -> Path:
         return repo.checkout.path / self._notes_rel(repo, run) / DESCRIPTION_FILE
+
+    def _ticket_text(self, repo: SkillRepo, run: SkillRun, name: str) -> str:
+        """The text of the notes file `name` (TICKET_COMMENT_FILE or TICKET_UPDATE_FILE) that the commit turn of a
+        run published from the skill's stop wrote beside the PR description; "" when there is none."""
+        return _published_text(self._ticket_path(repo, run, name))
+
+    def _ticket_path(self, repo: SkillRepo, run: SkillRun, name: str) -> Path:
+        return self._description_path(repo, run).with_name(name)
 
     async def _head(self, repo: SkillRepo, run: SkillRun) -> str:
         try:
