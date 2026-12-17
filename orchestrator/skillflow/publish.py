@@ -4,6 +4,7 @@ opened as a PR ready for review, with the tracker writes."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,14 +37,16 @@ _FORGE_REASON = 300
 FORGE_ERRORS = (RuntimeError, httpx.HTTPError)    # what the GitHub adapter raises when a request fails
 
 
-def _gate_detail(failures: list[GateResult]) -> str:
+def _gate_detail(failures: list[GateResult], redact: Callable[[str], str]) -> str:
     """Each failing gate's command and exit code, the first lines of its output that name a file and a line, and
-    the end of its output, for the stop message."""
+    the end of its output, for the stop message, masked by `redact`."""
     blocks = []
     for f in failures:
-        findings = [line.strip()[:_FINDING_CHARS] for line in f.output_tail.splitlines() if _FINDING.search(line)]
-        blocks.append("\n".join([f"{f.name}: `{f.command}` exited {f.exit_code}", *findings[:_FINDING_LINES],
-                                 f.output_tail.rstrip()[-_GATE_TAIL:]]))
+        # Redact before cutting, so a token straddling the cut cannot leak in part.
+        output = redact(f.output_tail)
+        findings = [line.strip()[:_FINDING_CHARS] for line in output.splitlines() if _FINDING.search(line)]
+        blocks.append("\n".join([redact(f"{f.name}: `{f.command}` exited {f.exit_code}"), *findings[:_FINDING_LINES],
+                                 output.rstrip()[-_GATE_TAIL:]]))
     return "\n\n".join(blocks)
 
 
@@ -101,7 +104,7 @@ class PublishSteps:
             if not (failures := failing(results)):
                 break
             names = ", ".join(f.name for f in failures)
-            detail = repo.checkout.redact(_gate_detail(failures))
+            detail = _gate_detail(failures, repo.checkout.redact)
             if answer:
                 detail += f"\n\n{relay(answer, run.ticket_id)}"
             # A fix turn that committed nothing (it declined a finding outside the change, say, or asked the operator)

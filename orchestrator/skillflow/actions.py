@@ -204,7 +204,8 @@ def _move(run: SkillRun, what: str, text: str) -> tuple[str, dict, str, dict[str
 
 
 def _skills_stop(run: SkillRun) -> bool:
-    """The skill's own stop: it parks the run in its work step with no reason, where Cleave's own stop gives one."""
+    """The skill's stop that takes an ok: it parks the run in its work step with no reason. A skill's stop with a
+    change parks in the commit step with a reason, as Cleave's own stops do."""
     return run.state == "stopped" and run.phase == "work" and not run.reason
 
 

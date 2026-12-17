@@ -105,6 +105,9 @@ FAKE = GateResult("fake-tests", "Cleave's source-reading test check", 1, True,
                   "These tests read source files as text instead of testing behaviour:\napp/src/test/LoginTest.kt")
 TEST = GateResult("test", "./gradlew test", 1, True, "FAILED LoginTest")
 RUN_IT = "run the failing command yourself until it passes"
+BASE_FAILURE = ("A failure the base branch already has, in code your change does not touch, is fixed too: the operator "
+                "allows that edit. Make it a separate commit on this branch, apart from the ticket's change (never "
+                "amend one into the other), and name it in the PR description.")
 
 def test_commit_and_fix_prompts():
     # The description file by its absolute path: the session works in the worktree, not the main checkout.
@@ -120,14 +123,13 @@ def test_the_fake_tests_fix_has_no_command_to_run():
     assert "rewrite those tests so that they test behaviour" in text.lower() and "no command to run" in text
     both = fix_prompt([TEST, FAKE], DESCRIPTION)
     assert RUN_IT in both and "rewrite those tests so that they test behaviour" in both.lower()
+    assert BASE_FAILURE in both
 
 def test_the_fix_request_allows_fixing_what_the_base_already_fails():
     # Seen live: a lint gate failed on the base's findings in a file the change did not touch, and the session
     # declined each round by the skill's scope rule.
     text = fix_prompt([GateResult("lint", "./gradlew detekt", 1, True, "Foo.kt:1:1: x [Rule]")], Path("/n/d.md"))
-    assert ("A failure in code your change does not touch (the base branch already has it) is fixed too: the "
-            "operator allows that edit. Make it a commit of its own, apart from the ticket's change, and name it in "
-            "the PR description.") in text
+    assert BASE_FAILURE in text
 
 def test_the_fake_tests_fix_request_has_no_base_permission():                      # guard
     assert "the operator allows that edit" not in fix_prompt([FAKE], DESCRIPTION)

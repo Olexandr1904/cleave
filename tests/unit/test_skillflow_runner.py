@@ -126,6 +126,28 @@ async def test_a_skills_stop_whose_worktree_is_not_read_stops_as_before(tmp_path
     run = await rig.go()
     assert (run.state, run.phase, run.reason) == ("stopped", "work", "")
 
+@pytest.mark.parametrize("lose_base", [
+    lambda r, mp: mp.setattr(runner_module, "refusal", lambda name: f"{name!r} is not a plain branch name"),
+    lambda r, mp: r.checkout.forge_branches.discard("stage"),
+], ids=["refused", "gone"])
+async def test_a_skills_stop_whose_base_is_lost_during_the_turn_stops_as_before(tmp_path, monkeypatch, lose_base):
+    # A change that cannot be read against its base counts as none: the skill's stop still reaches the operator.
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    rig.checkout.changed = True
+    [run] = rig.store.in_states(("queued",))
+    rig.store.claim(run.id, ("queued",), NOW, "queued", facts={**run.facts, "base_branch": "stage"})
+    rig.checkout.forge_branches.add("stage")
+    rig.llm.after_call[0] = lambda: lose_base(rig, monkeypatch)
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "work", "")
+
+async def test_a_bare_skills_stop_with_a_change_names_no_condition(tmp_path):
+    rig = Rig(tmp_path, texts=["ACME-1 | stopped | tested: none | review: - | needs user: yes"])
+    rig.checkout.changed = True
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit",
+                                                  "the skill stopped with a change in the worktree")
+
 @pytest.mark.parametrize("break_it, reason", [
     (lambda r: setattr(r.checkout, "prepare_error", CheckoutError("the skill checkout has local changes: x")), "local changes"),
     (lambda r: setattr(r.checkout, "missing", ["local.properties"]), "required file missing in the skill checkout: local.properties"),

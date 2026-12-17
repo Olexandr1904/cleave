@@ -566,6 +566,16 @@ async def test_a_token_in_a_gates_output_is_masked_in_the_stop_message(tmp_path)
     assert run.state == "stopped" and "remote https://x:***@github.com" in rig.notifier.sent[-1].text
     assert all(TOKEN not in m.text for m in rig.notifier.sent)
 
+async def test_a_token_across_a_cut_of_a_gates_output_is_masked_whole(tmp_path):
+    # The token starts 295 characters into a finding line (cut at 300), and the output's last 600 characters start
+    # inside it: cut before it is masked, its part on the kept side would show.
+    command = f"printf 'a.kt:1:1: %0285d%s end\\n%0585d' 0 '{TOKEN}' 0; exit 1"
+    rig = ready(tmp_path, gates={"test": command}, gate_rounds=0)
+    run = await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert run.state == "stopped" and f"a.kt:1:1: {'0' * 285}*** e" in text
+    assert TOKEN[:5] not in text and TOKEN[10:] not in text          # "ghp_n" and "real_token"
+
 async def test_approve_on_commit_asks_for_the_commit_again_and_gives_the_rounds_again(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", "Could not commit.", "Committed now.", "Tried.", "Again."],
                 gates={"test": "false"})

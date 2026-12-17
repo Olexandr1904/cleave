@@ -140,9 +140,9 @@ def commit_prompt(description: Path) -> str:
 # Seen live: a lint gate failed on findings the base branch already had, in a file the change did not touch; the
 # session declined each round by the skill's scope rule, so no branch built on that base could pass. The fake-tests
 # check reads only the files the branch changed, so it is left out.
-_BASE_FAILURE = ("A failure in code your change does not touch (the base branch already has it) is fixed too: the "
-                 "operator allows that edit. Make it a commit of its own, apart from the ticket's change, and name it "
-                 "in the PR description.")
+_BASE_FAILURE = ("A failure the base branch already has, in code your change does not touch, is fixed too: the "
+                 "operator allows that edit. Make it a separate commit on this branch, apart from the ticket's change "
+                 "(never amend one into the other), and name it in the PR description.")
 
 
 def fix_prompt(failures: list[GateResult], description: Path) -> str:

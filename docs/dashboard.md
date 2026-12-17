@@ -130,7 +130,7 @@ A card shows, top to bottom:
 | `gates` | `gates` |
 | `deferred` | `deferred until 14:05` (the browser's local time) |
 | `waiting` | `asked you` |
-| `stopped` | `stopped: <reason>` when Cleave stopped it, `stopped by the skill` when the skill did |
+| `stopped` | `stopped: <reason>` when the run has a reason: Cleave stopped it, or the skill stopped with a change in the worktree (`stopped: the skill stopped with a change in the worktree: <condition>`); `stopped by the skill` when it has none: the skill stopped with nothing to publish |
 | `interrupted` | `interrupted by a restart` |
 | `no_change` | `no change: <outcome>` |
 | `pr_open` | `PR open` |
