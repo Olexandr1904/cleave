@@ -1135,7 +1135,7 @@ def main(argv: list[str] | None = None) -> int:
 
             skill_moves = TicketMoves(
                 projects, serving.tracker_for, skill_store, board_take, served=served_scopes,
-                is_running=_tickets_running(switches), runs_dir=skill_runs,
+                is_running=_tickets_running(switches),
             )
         # The rules of a run's actions, one for Telegram's replies and the dashboard's board.
         skill_actions = SkillActions(

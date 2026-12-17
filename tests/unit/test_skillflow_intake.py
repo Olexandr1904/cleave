@@ -170,6 +170,31 @@ async def test_a_take_stores_a_standalone_run_with_the_tickets_files(standalone_
     assert [path.name for path in rig.runs_dir.iterdir()] == [run.id]  # no staging directory left
     assert rig.woken == 1
 
+async def test_carried_facts_and_the_handoff_are_in_place_when_the_run_is_stored(standalone_rig):
+    """Move's take: the old run's status and the handoff are there before the run is, so the runner never starts a run
+    without them, and nothing writes to the run after its take."""
+    rig = standalone_rig
+    seen = []
+    add_run = rig.store.add_run
+
+    def stored(scope, ticket_id, now, **data):
+        staging = [path for path in rig.runs_dir.iterdir() if path.name.startswith(".intake-")]
+        seen.append((data["facts"], [(path / "ticket" / "handoff.md").read_text() for path in staging]))
+        return add_run(scope, ticket_id, now, **data)
+    rig.store.add_run = stored
+    ticket = TicketData(id="ACME-1", url="https://acme.example/browse/ACME-1", summary="Login crashes",
+                        description="", assignee="Ann", status="In Progress")
+    rig.tracker.tickets[ticket.id] = ticket
+    taken = await rig.intake.take(ticket, "acme", "app", rig.repo_cfg, rig.tracker, explicit=True,
+                                  carry={"status": "Open"}, handoff="# Handoff from web\n")
+    assert seen == [({"assignee": "Ann", "status": "Open"}, ["# Handoff from web\n"])]
+    assert (rig.runs_dir / taken.run.id / "ticket" / "handoff.md").read_text() == "# Handoff from web\n"
+    assert taken.run.facts["status"] == "Open"
+
+async def test_a_take_without_a_handoff_writes_none(standalone_rig):
+    taken = await standalone_rig.take(explicit=True)
+    assert not (standalone_rig.runs_dir / taken.run.id / "ticket" / "handoff.md").exists()
+
 @pytest.mark.parametrize("provider, status", [("jira", "In Development"), ("trello", "in_progress")])
 async def test_the_ticket_moves_to_in_progress_only_after_the_run_is_stored(standalone_rig, provider, status):
     rig = standalone_rig

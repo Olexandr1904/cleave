@@ -43,30 +43,41 @@ class FakeTracker:
 
 
 class FakeTake:
-    """ManualTake's two calls: a run in the asked repo (the first repo label's, for a call) unless `refusal` is set."""
+    """ManualTake's two calls: a run in the asked repo (the first repo label's, for a call) unless `refusal` is set. As
+    the intake does, the carried facts and the handoff are in place when the run is stored; `stored` records, for every
+    run it stores, its facts and its handoff.md then. `after`: raised once the run is stored."""
 
-    def __init__(self, store: SkillStore, calls: list[tuple]):
+    def __init__(self, store: SkillStore, calls: list[tuple], runs_dir):
         self.store = store
         self.calls = calls
+        self.runs_dir = runs_dir
         self.refusal = ""
         self.error: Exception | None = None
+        self.after: Exception | None = None
         self.scope = ""   # where a call takes the ticket
+        self.stored: list[tuple] = []
 
-    def _answer(self, key, scope):
+    def _answer(self, key, scope, carry, handoff):
         if self.error is not None:
             raise self.error
         if self.refusal:
             return {"valid": [], "invalid": [f"{key}: {self.refusal}"]}
-        self.store.add_run(scope, key, NOW, facts={"assignee": "", "status": "In Progress"})
+        facts = {"assignee": "", "status": "In Progress", **(carry or {})}
+        run = self.store.add_run(scope, key, NOW, facts=facts)
+        if handoff:
+            files = self.runs_dir / run.id / "ticket"
+            files.mkdir(parents=True)
+            (files / "handoff.md").write_text(handoff)
+        self.stored.append((run.id, facts, handoff))
         return {"valid": [key], "invalid": []}
 
-    async def __call__(self, keys):
+    async def __call__(self, keys, *, carry=None, handoff=""):
         self.calls.append(("take", keys))
-        return self._answer(keys[0], self.scope)
+        return self._answer(keys[0], self.scope, carry, handoff)
 
-    async def take_into(self, key, project_id, repo_id):
+    async def take_into(self, key, project_id, repo_id, *, carry=None, handoff=""):
         self.calls.append(("take_into", key, project_id, repo_id))
-        return self._answer(key, self.scope or scope_of(project_id, repo_id))
+        return self._answer(key, self.scope or scope_of(project_id, repo_id), carry, handoff)
 
 
 def repo(repo_id: str, served: bool = True) -> RepoConfig:
@@ -79,11 +90,11 @@ def rig(tmp_path):
     r = SimpleNamespace(store=SkillStore(conn), projects={}, trackers={}, served=set(), paused=set(),
                         runs_dir=tmp_path / "runs")
     r.tracker = FakeTracker()
-    r.take = FakeTake(r.store, r.tracker.calls)
+    r.take = FakeTake(r.store, r.tracker.calls, r.runs_dir)
 
-    def add(project_id, *repos, label_free=False):
+    def add(project_id, *repos, label_free=False, provider="jira"):
         config = ProjectConfig(project=ProjectInfo(id=project_id))
-        config.tracker.provider = "jira"
+        config.tracker.provider = provider
         config.tracker.jira.trigger_labels = [] if label_free else ["ai-pipeline"]
         config.tracker.jira.project_key = "ACME"
         for cfg in repos:
@@ -94,7 +105,7 @@ def rig(tmp_path):
 
     def moves():
         return TicketMoves(r.projects, r.trackers.get, r.store, r.take, served=frozenset(r.served),
-                           is_running=lambda p, rp: scope_of(p, rp) not in r.paused, runs_dir=r.runs_dir)
+                           is_running=lambda p, rp: scope_of(p, rp) not in r.paused)
 
     def run(scope="acme/app", state="no_change", **data):
         made = r.store.add_run(scope, "ACME-1", NOW, **data)
@@ -199,10 +210,12 @@ async def test_move_labelled_swaps_labels_and_takes(rig):
                                  ("take", ["ACME-1"])]
     assert (result.taken, result.fell_back, result.reason, result.problems) == (True, False, "", ())
     [new] = rig.store.runs_for_ticket("acme/parent", "ACME-1")
-    assert new.facts["status"] == "Open"
-    handoff = (rig.runs_dir / new.id / "ticket" / "handoff.md").read_text()
+    # Handed to the take: in place when the run was stored, and nothing written to the run after.
+    [(run_id, facts, handoff)] = rig.take.stored
+    assert run_id == new.id and facts["status"] == "Open" and new.facts == facts
     assert "The fix belongs in the parent repo." in handoff
     assert "app" in handoff and "no app fix" in handoff
+    assert new.updated_at == new.created_at
 
 
 async def test_move_label_free_uses_take_into(rig):
@@ -229,7 +242,9 @@ async def test_move_does_not_take_when_the_old_label_stayed(rig):
     rig.tracker.errors["remove_labels"] = RuntimeError("down")
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
     assert "take" not in [call[0] for call in rig.tracker.calls]
-    assert (result.taken, result.fell_back) == (False, True)
+    # Still labelled for app: not back in Unsorted, whatever the writes after.
+    assert (result.taken, result.fell_back, result.reason) == (False, False,
+                                                               "the old label stayed; move the ticket by hand")
     assert result.problems[0] == "label not removed: RuntimeError"
 
 
@@ -263,7 +278,8 @@ async def test_move_without_a_tracker_falls_back_without_a_take(rig):
     rig.trackers.clear()
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
     assert rig.tracker.calls == []
-    assert (result.taken, result.fell_back, result.problems) == (False, True, ("no tracker",))
+    assert (result.taken, result.fell_back, result.problems) == (False, False, ("no tracker",))
+    assert result.reason == "the old label stayed; move the ticket by hand"
 
 
 async def test_move_to_a_non_target_writes_nothing(rig):
@@ -282,4 +298,60 @@ async def test_move_answered_valid_without_a_new_run_in_the_target_leaves_the_ti
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
     assert result == MoveResult(False, (), "", False, "taken into another repo, not parent")
     assert not (rig.runs_dir / older.id / "ticket" / "handoff.md").exists()
+    assert [call[0] for call in rig.tracker.calls] == ["remove_labels", "add_labels", "take"]
+
+
+def test_a_labelled_projects_targets_are_its_labelled_repos(rig):
+    """A labelled project's take routes by the repo label: a served repo with none cannot take the ticket."""
+    rig.add("acme", repo("app"), repo("parent"), RepoConfig(repo=RepoInfo(id="nolabel"), skill_flow_set=True))
+    assert rig.moves().targets(rig.run()) == ["parent"]
+
+
+def test_a_label_free_projects_targets_need_no_label(rig):
+    rig.add("acme", repo("app"), RepoConfig(repo=RepoInfo(id="nolabel"), skill_flow_set=True), label_free=True)
+    assert rig.moves().targets(rig.run()) == ["nolabel"]
+
+
+def test_knows_only_a_jira_project_with_its_tracker(rig):
+    rig.add("acme", repo("app"), repo("parent"))
+    rig.add("board", repo("app"), repo("parent"), provider="trello")
+    moves = rig.moves()
+    assert moves.knows(rig.run()) and not moves.knows(rig.run(scope="board/app"))
+    rig.trackers.pop("acme")
+    assert not moves.knows(rig.run())
+
+
+async def test_move_label_free_hands_the_status_and_handoff_to_the_take(rig):
+    rig.add("acme", repo("app"), repo("parent"), label_free=True)
+    result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "Belongs in parent.")
+    [new] = rig.store.runs_for_ticket("acme/parent", "ACME-1")
+    [(run_id, facts, handoff)] = rig.take.stored
+    assert result.taken and run_id == new.id and facts["status"] == "Open" and "Belongs in parent." in handoff
+
+
+async def test_move_without_status_fact_carries_none(rig):
+    rig.add("acme", repo("app"), repo("parent"), label_free=True)
+    await rig.moves().move(rig.run(), "parent", "text")
+    [(_, facts, _)] = rig.take.stored
+    assert facts["status"] == "In Progress"
+
+
+async def test_move_that_fails_after_the_take_still_says_taken(rig, monkeypatch):
+    """The take answered valid: the ticket is in the target, whatever reading the new run back does."""
+    rig.add("acme", repo("app"), repo("parent"))
+    rig.take.scope = "acme/parent"
+    moves = rig.moves()
+    old = rig.run(facts={"status": "Open"})
+    reads = []
+    real = rig.store.runs_for_ticket
+
+    def runs_for_ticket(scope, key):
+        reads.append(scope)
+        if len(reads) > 1:
+            raise OSError("disk")
+        return real(scope, key)
+    monkeypatch.setattr(rig.store, "runs_for_ticket", runs_for_ticket)
+    result = await moves.move(old, "parent", "text")
+    assert (result.taken, result.fell_back, result.reason) == (True, False, "")
+    assert result.problems == ("new run not read back: OSError",)
     assert [call[0] for call in rig.tracker.calls] == ["remove_labels", "add_labels", "take"]

@@ -50,10 +50,12 @@ class FakeIntake:
     def __init__(self, store: SkillStore):
         self.store = store
         self.calls: list[tuple] = []
+        self.carried: list[tuple] = []   # (carry, handoff) of every take
         self.failing: dict[str, Exception] = {}
 
-    async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit):
+    async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit, carry=None, handoff=""):
         self.calls.append((ticket.id, project_id, repo_id, repo_cfg, tracker, explicit))
+        self.carried.append((carry, handoff))
         if ticket.id in self.failing:
             raise self.failing[ticket.id]
         scope = scope_of(project_id, repo_id)
@@ -127,8 +129,8 @@ def rig(tmp_path):
     async def take(ticket_ids, **kwargs):
         return await manual()(ticket_ids, **kwargs)
 
-    async def take_into(key, project_id, repo_id):
-        return await manual().take_into(key, project_id, repo_id)
+    async def take_into(key, project_id, repo_id, **kwargs):
+        return await manual().take_into(key, project_id, repo_id, **kwargs)
 
     def run(scope, ticket_id, state, at=NOW):
         stored = r.store.add_run(scope, ticket_id, at, skill="fix-this")
@@ -335,6 +337,19 @@ async def test_take_into_takes_into_the_named_repo(rig):
     [(key, project_id, repo_id, repo_cfg, given, explicit)] = rig.intake.calls
     assert (key, project_id, repo_id, explicit) == ("SHOP-1", "initech", "kds", True)
     assert repo_cfg is rig.projects["initech"].repos["kds"] and given is rig.initech_tracker
+
+async def test_take_into_hands_the_carry_and_the_handoff_to_the_entrance(rig):
+    await rig.take_into("SHOP-1", "initech", "kds", carry={"status": "Open"}, handoff="# Handoff")
+    assert rig.intake.carried == [({"status": "Open"}, "# Handoff")]
+
+async def test_a_call_hands_the_carry_and_the_handoff_on_for_one_key_only(rig):
+    await rig.take(["ACME-1"], carry={"status": "Open"}, handoff="# Handoff")
+    await rig.take(["SHOP-1"], scope="initech/pos", carry={"status": "Done"}, handoff="# Two")
+    assert rig.intake.carried == [({"status": "Open"}, "# Handoff"), ({"status": "Done"}, "# Two")]
+    rig.intake.carried.clear()
+    rig.tracker.tickets["ACME-2"] = ticket("ACME-2")
+    await rig.take(["ACME-2", "ACME-3"], carry={"status": "Open"}, handoff="# Handoff")
+    assert rig.intake.carried == [(None, "")]
 
 @pytest.mark.parametrize("globally", [True, False])
 async def test_take_into_keeps_the_pause_refusals(rig, globally):

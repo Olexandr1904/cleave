@@ -133,6 +133,7 @@ TEXTS: dict[str, str] = {
     "Move": "Перенести",
     "Move → {repo}": "Перенести → {repo}",
     "Back in Unsorted.": "Знову в Unsorted.",
+    "Not all of it is done.": "Зроблено не все.",
     "Moved to {repo}; a new run is queued.": "Перенесено в {repo}; новий запуск у черзі.",
     "Not moved to {repo}: {reason}. The ticket is back in Unsorted.":
         "Не перенесено в {repo}: {reason}. Тікет знову в Unsorted.",

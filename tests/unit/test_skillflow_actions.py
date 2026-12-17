@@ -200,7 +200,7 @@ NEW = [
      "Closed. A push of feature/ACME-1 was started and may have reached the forge; Cleave pushes nothing more."),
     (Outcome(True, "unsorted", {"problems": ""}), "Back in Unsorted."),
     (Outcome(True, "unsorted", {"problems": "label not removed: HTTPStatusError 403; comment not posted: ReadTimeout"}),
-     "Back in Unsorted. Not done: label not removed: HTTPStatusError 403; comment not posted: ReadTimeout."),
+     "Not all of it is done. Not done: label not removed: HTTPStatusError 403; comment not posted: ReadTimeout."),
     (Outcome(True, "moved", {"repo": "parent", "problems": ""}), "Moved to parent; a new run is queued."),
     (Outcome(True, "moved", {"repo": "parent", "problems": "label not removed: HTTPStatusError 403"}),
      "Moved to parent; a new run is queued. Not done: label not removed: HTTPStatusError 403."),
@@ -499,7 +499,19 @@ async def test_unsort_says_what_was_not_done(actions, store, moves):
     run = waiting_run(store, state="no_change", standalone=True)
     out = await actions.act(run.id, "unsort")
     assert (out.code, out.values) == ("unsorted", {"problems": "no tracker"})
-    assert outcome_text(out) == "Back in Unsorted. Not done: no tracker."
+    # A write that failed may be the label's: the ticket is not said to be back in Unsorted.
+    assert outcome_text(out) == "Not all of it is done. Not done: no tracker."
+    assert outcome_text(Outcome(True, "unsorted", {"problems": ""})) == "Back in Unsorted."
+
+
+async def test_a_move_whose_old_label_stayed_is_not_done(actions, store, moves):
+    moves.result = MoveResult(False, ("label not removed: RuntimeError",), "", False,
+                              "the old label stayed; move the ticket by hand")
+    run = waiting_run(store, state="stopped")
+    out = await actions.act(run.id, "move", target="parent")
+    assert out.code == "move_not_done"
+    assert outcome_text(out) == ("Not moved to parent: the old label stayed; move the ticket by hand. "
+                                 "Not done: label not removed: RuntimeError.")
 
 
 @pytest.mark.parametrize("what", ["unsort", "move"])

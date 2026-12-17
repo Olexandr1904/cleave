@@ -95,7 +95,8 @@ def outcome_text(outcome: Outcome) -> str:
     if code == "continuing":
         return tr("Continuing from the {phase} step.", phase=values["phase"])
     if code == "unsorted":
-        return _not_done(tr("Back in Unsorted."), values)
+        # A write that failed may be the label's removal: then the ticket is not back in Unsorted.
+        return _not_done(tr("Not all of it is done.") if values.get("problems") else tr("Back in Unsorted."), values)
     if code == "moved":
         return _not_done(tr("Moved to {repo}; a new run is queued.", repo=values["repo"]), values)
     if code == "move_fell_back":

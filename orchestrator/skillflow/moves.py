@@ -1,18 +1,17 @@
 """Back to Unsorted and Move to <repo>: the tracker writes that undo a take (the repo label, the status), with Cleave's
 own English comment, and Move's new take into another repo of the same organization. The caller has already claimed the
-run as dropped; every write here is best effort, and one that fails is named in the result, never tried again."""
+run as dropped; every write here is best effort, and one that fails is named in the result, never tried again. Move's
+take gets the old run's status and the handoff with it, so nothing writes to the new run after its take."""
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 from config.schemas import LoadedProject
 from integrations.base.tracker import TrackerInterface
-from orchestrator.reviewer.service import utcnow
-from orchestrator.skillflow.assigned import _said
-from orchestrator.skillflow.labelfree import is_label_free, served_repo_ids
+from orchestrator.skillflow.assigned import _said, offered_repos
+from orchestrator.skillflow.labelfree import is_label_free
 from orchestrator.skillflow.manual import ManualTake
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.store import SkillStore
@@ -33,29 +32,32 @@ class MoveResult:
 class TicketMoves:
     def __init__(self, projects: Mapping[str, LoadedProject], tracker_for: Callable[[str], TrackerInterface | None],
                  store: SkillStore, take: ManualTake, *, served: frozenset[str],
-                 is_running: Callable[[str, str], bool], runs_dir: Path):
+                 is_running: Callable[[str, str], bool]):
         self._projects = projects
         self._tracker_for = tracker_for
         self._store = store
         self._take = take
         self._served = served
         self._is_running = is_running   # (project, repo) -> whether its tickets are not paused
-        self._runs_dir = runs_dir
 
     def targets(self, run: SkillRun) -> list[str]:
-        """The repos, in project order, Move can take the run's ticket into: served, not paused, not its own."""
+        """The repos, in project order, Move can take the run's ticket into: those a To do card offers (served, and in a
+        labelled project labelled: the take routes by the label), not paused, not its own."""
         project_id, _, repo_id = run.scope.partition("/")
         project = self._projects.get(project_id)
         if project is None:
             return []
-        return [each for each in served_repo_ids(project, project_id, self._served)
+        return [each for each in offered_repos(project, project_id, self._served)
                 if each != repo_id and self._is_running(project_id, each)]
 
     def knows(self, run: SkillRun) -> bool:
-        """Whether the run's repo is still in its project: unsort and move read the repo's label and statuses."""
+        """Whether unsort and move can act on the run's ticket: its repo is still in its project (they read the repo's
+        label and statuses), the project is on Jira (the board's take, Move's, takes no other ticket) and has its
+        tracker."""
         project_id, _, repo_id = run.scope.partition("/")
         project = self._projects.get(project_id)
-        return project is not None and repo_id in project.repos
+        return (project is not None and repo_id in project.repos and project.config.tracker.provider == "jira"
+                and self._tracker_for(project_id) is not None)
 
     async def unsort(self, run: SkillRun) -> MoveResult:
         project_id, _, repo_id = run.scope.partition("/")
@@ -72,26 +74,31 @@ class TicketMoves:
         project = self._projects[project_id]
         old_label, new_label = self._label(project_id, old_repo), self._label(project_id, repo_id)
         problems: list[str] = []
-        swapped = True
+        removed = added = True
         if tracker is not None:
             if old_label:
-                swapped &= await _write(problems, run.ticket_id, "label not removed",
-                                        tracker.remove_labels(run.ticket_id, [old_label]))
+                removed = await _write(problems, run.ticket_id, "label not removed",
+                                       tracker.remove_labels(run.ticket_id, [old_label]))
             if new_label:
-                swapped &= await _write(problems, run.ticket_id, "label not added",
-                                        tracker.add_labels(run.ticket_id, [new_label]))
+                added = await _write(problems, run.ticket_id, "label not added",
+                                     tracker.add_labels(run.ticket_id, [new_label]))
         free = is_label_free(project)
         scope = scope_of(project_id, repo_id)
         before = {each.id for each in self._store.runs_for_ticket(scope, run.ticket_id)}
-        new = None
         # The take of a labelled ticket routes by its first repo label: with the old one still on, or the new one
         # missing, it would go back to the old repo, or nowhere.
-        if not free and (tracker is None or not swapped):
+        if not free and (tracker is None or not removed):
+            # Still labelled for the old repo: not back in Unsorted, whatever the writes below do.
+            await self._restore(run, project_id, new_label, problems)
+            return MoveResult(False, tuple(problems), "", False, "the old label stayed; move the ticket by hand")
+        if not free and not added:
             reason = "the labels were not swapped"
         else:
+            carry = {"status": run.facts["status"]} if "status" in run.facts else None
+            handoff = _handoff(run, old_repo, text)
             try:
-                answer = await (self._take.take_into(run.ticket_id, project_id, repo_id) if free
-                                else self._take([run.ticket_id]))
+                answer = await (self._take.take_into(run.ticket_id, project_id, repo_id, carry=carry, handoff=handoff)
+                                if free else self._take([run.ticket_id], carry=carry, handoff=handoff))
             except Exception as e:
                 logger.warning("Move of %s to %s failed: %s", run.ticket_id, repo_id, _said(e))
                 answer = {"valid": [], "invalid": [_said(e)]}
@@ -102,31 +109,23 @@ class TicketMoves:
             else:
                 # Only a run the take made: a valid answer of a take routed elsewhere leaves the target's runs as
                 # they were.
-                made = [each for each in self._store.runs_for_ticket(scope, run.ticket_id) if each.id not in before]
-                new = max(made, key=lambda each: each.created_at, default=None)
-                if new is None:
+                try:
+                    made = any(each.id not in before
+                               for each in self._store.runs_for_ticket(scope, run.ticket_id))
+                except Exception as e:
+                    # The take answered valid: the ticket is taken, only the check that it went to the target is not
+                    # made.
+                    logger.warning("Move of %s to %s: new run not read back: %s", run.ticket_id, repo_id, _said(e))
+                    problems.append(f"new run not read back: {_said(e)}")
+                    made = True
+                if not made:
                     # A run elsewhere is about to work on the ticket: undoing the take's writes would fight it.
                     return MoveResult(False, tuple(problems), "", False, f"taken into another repo, not {repo_id}")
         if reason:
             # In neither repo otherwise: the label scan refuses a ticket that has any run, even an ended one.
             status = await self._restore(run, project_id, new_label, problems)
             return MoveResult(False, tuple(problems), status, True, reason)
-        self._carry_over(run, new, old_repo, text)
         return MoveResult(True, tuple(problems), "", False, "")
-
-    def _carry_over(self, run: SkillRun, new: SkillRun, old_repo: str, text: str) -> None:
-        """The new run gets the old run's status, so Back to Unsorted after Move restores the status from before the
-        first take (without one, the intake's in-progress status stays, which Back to Unsorted maps to todo); and the
-        old session's last text as handoff.md beside its ticket files."""
-        if "status" in run.facts:
-            new.facts["status"] = run.facts["status"]
-            self._store.save(new, utcnow().isoformat())
-        files = self._runs_dir / new.id / "ticket"
-        files.mkdir(parents=True, exist_ok=True)
-        outcome = f"\n\nIts outcome there: {run.outcome}" if run.outcome else ""
-        (files / "handoff.md").write_text(
-            f"# Handoff from {old_repo}\n\nThis ticket was moved here from the repo {old_repo}.{outcome}\n\n"
-            f"## The last text of the session in {old_repo}\n\n{text}\n")
 
     def _label(self, project_id: str, repo_id: str) -> str:
         """The repo's label on the tracker; "" in a label-free organization, which writes none."""
@@ -160,6 +159,14 @@ class TicketMoves:
         else:
             todo, in_progress = "todo", "in_progress"
         return todo if status and status.casefold() == in_progress.casefold() else status
+
+
+def _handoff(run: SkillRun, old_repo: str, text: str) -> str:
+    """handoff.md of Move's new run, beside its ticket files: where the ticket came from, the old run's outcome and its
+    session's last text."""
+    outcome = f"\n\nIts outcome there: {run.outcome}" if run.outcome else ""
+    return (f"# Handoff from {old_repo}\n\nThis ticket was moved here from the repo {old_repo}.{outcome}\n\n"
+            f"## The last text of the session in {old_repo}\n\n{text}\n")
 
 
 def _comment(run: SkillRun) -> str:

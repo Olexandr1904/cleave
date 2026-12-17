@@ -70,13 +70,15 @@ class SkillIntake:
         self._lock = asyncio.Lock()
 
     async def take(self, ticket: TicketData, project_id: str, repo_id: str, repo_cfg: RepoConfig,
-                   tracker: TrackerInterface, *, explicit: bool) -> Taken:
+                   tracker: TrackerInterface, *, explicit: bool, carry: dict | None = None,
+                   handoff: str = "") -> Taken:
         """A queued standalone run with the ticket's files fetched into runs_dir/<run id>/ticket/, the ticket then
         moved to in progress; or no run and why. The scan's take acts on a ticket once and leaves one the staged
         flow worked; an explicit take (a person named the ticket) runs a ticket whose runs all ended again. The
         rules look at the ticket under every repo of the project: a ticket with two repo labels may have been routed
         to the other one before. A run that has not ended in a project that reads the same Jira project (a co-reader)
-        refuses every take: the ticket gets one run between them."""
+        refuses every take: the ticket gets one run between them. Move's take hands over `carry`, facts that replace the
+        intake's own, and `handoff`, written as ticket/handoff.md: both are in place before the run is stored."""
         scope = scope_of(project_id, repo_id)
         repo_ids = list(dict.fromkeys([repo_id, *self._project_repos(project_id)]))
         scopes = [scope_of(project_id, other) for other in repo_ids]
@@ -105,6 +107,8 @@ class SkillIntake:
                 if not (files / "ticket.md").exists():
                     return Taken(None, "ticket not fetched")
                 await write_parent_file(files, ticket, tracker)
+                if handoff:
+                    (files / "handoff.md").write_text(handoff)
                 # The staged flow opened its PR, and the age cleanup may have removed its workspace since: no directory
                 # says so then. Before anything is written to the tracker.
                 if not explicit and _has_pr_comment(files / "comments.md"):
@@ -120,7 +124,8 @@ class SkillIntake:
                                     skill=choose_skill(repo_cfg.skill_flow, ticket.issue_type), summary=ticket.summary,
                                     model=resolution.model or self._default_model(),
                                     chat_id=self._chat_id_for(repo_cfg),
-                                    facts={"assignee": ticket.assignee or "", "status": ticket.status},
+                                    facts={"assignee": ticket.assignee or "", "status": ticket.status,
+                                           **(carry or {})},
                                     standalone=True)
             # Only now: a ticket in progress always has its run, and the run its files.
             tracker_cfg = repo_cfg.tracker
