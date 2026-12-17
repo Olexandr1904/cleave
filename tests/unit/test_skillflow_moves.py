@@ -265,12 +265,13 @@ async def test_move_to_a_non_target_writes_nothing(rig):
     assert result == MoveResult(False, (), "", False, "not a target")
 
 
-async def test_move_answered_valid_without_a_new_run_in_the_target_falls_back(rig):
-    """The take landed elsewhere (here the old repo): an older run of the target is not taken for the new one."""
+async def test_move_answered_valid_without_a_new_run_in_the_target_leaves_the_ticket_alone(rig):
+    """The take landed elsewhere (here the old repo): an older run of the target is not taken for the new one, and no
+    write undoes the take the other run works from."""
     rig.add("acme", repo("app"), repo("parent"))
     older = rig.run(scope="acme/parent", state="dropped", facts={"status": "Open"})
     rig.take.scope = "acme/app"
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
-    assert (result.taken, result.fell_back, result.reason) == (False, True, "no new run in parent")
+    assert result == MoveResult(False, (), "", False, "taken into another repo, not parent")
     assert not (rig.runs_dir / older.id / "ticket" / "handoff.md").exists()
-    assert rig.tracker.calls[-3][0:3] == ("remove_labels", "ACME-1", ["parent"])
+    assert [call[0] for call in rig.tracker.calls] == ["remove_labels", "add_labels", "take"]

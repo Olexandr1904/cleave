@@ -99,7 +99,8 @@ class TicketMoves:
                 made = [each for each in self._store.runs_for_ticket(scope, run.ticket_id) if each.id not in before]
                 new = max(made, key=lambda each: each.created_at, default=None)
                 if new is None:
-                    reason = f"no new run in {repo_id}"
+                    # A run elsewhere is about to work on the ticket: undoing the take's writes would fight it.
+                    return MoveResult(False, tuple(problems), "", False, f"taken into another repo, not {repo_id}")
         if reason:
             # In neither repo otherwise: the label scan refuses a ticket that has any run, even an ended one.
             status = await self._restore(run, project_id, new_label, problems)
