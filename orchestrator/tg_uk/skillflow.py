@@ -143,8 +143,8 @@ TEXTS: dict[str, str] = {
     "{repo} cannot take this ticket now; nothing was done.": "{repo} зараз не може взяти цей тікет; нічого не зроблено.",
     "Pick a repo to move the ticket to; nothing was done.":
         "Виберіть репозиторій, куди перенести тікет; нічого не зроблено.",
-    "This run pushed {branch}; use Drop instead; nothing was done.":
-        "Цей запуск запушив {branch}; скористайтеся «Скасувати»; нічого не зроблено.",
+    "This run pushed {branch}; it cannot go back to Unsorted or move; nothing was done.":
+        "Цей запуск запушив {branch}; його не можна повернути в Unsorted чи перенести; нічого не зроблено.",
     "This ticket cannot leave {repo} from here; nothing was done.":
         "Цей тікет не можна забрати з {repo} звідси; нічого не зроблено.",
     "The run is finished ({state}); nothing was done.": "Запуск завершено ({state}); нічого не зроблено.",

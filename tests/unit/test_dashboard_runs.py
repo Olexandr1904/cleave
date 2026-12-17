@@ -484,6 +484,8 @@ def test_hide_routes_are_absent_without_a_store(client):
     ("move_fell_back", {"repo": "web", "reason": "paused", "problems": ""}, "refused"),
     ("move_not_done", {"repo": "web", "reason": "the old label stayed; move the ticket by hand", "problems": ""},
      "refused"),
+    ("unsorted", {"problems": ""}, "done"),
+    ("unsorted", {"problems": "label not removed: RuntimeError"}, "refused"),
 ])
 def test_a_move_that_did_not_move_is_answered_refused_and_still_announced(events, board, store, code, values,
                                                                           state):
@@ -503,5 +505,5 @@ def test_a_move_that_did_not_move_is_answered_refused_and_still_announced(events
     client = TestClient(create_app(EventBus(), events, runs=board, run_actions=actions))
     run = waiting_run(store)
     r = press(client, run, "move", repo="web")
-    assert r.json()["state"] == state and r.json()["text"].startswith(("Moved", "Not moved"))
+    assert r.json()["state"] == state and r.json()["text"].startswith(("Moved", "Not moved", "Back in", "Not all"))
     assert actions.announced == [("move", code)]

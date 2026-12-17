@@ -115,7 +115,8 @@ def outcome_text(outcome: Outcome) -> str:
     if code == "no_target_given":
         return tr("Pick a repo to move the ticket to; nothing was done.")
     if code == "pushed":
-        return tr("This run pushed {branch}; use Drop instead; nothing was done.", branch=values["branch"])
+        return tr("This run pushed {branch}; it cannot go back to Unsorted or move; nothing was done.",
+                  branch=values["branch"])
     if code == "unmovable":
         return tr("This ticket cannot leave {repo} from here; nothing was done.", repo=values["repo"])
     raise ValueError(f"unknown outcome code {code!r}")

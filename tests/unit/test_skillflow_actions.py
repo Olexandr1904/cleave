@@ -214,7 +214,7 @@ NEW = [
     (Outcome(False, "no_target", {"repo": "parent"}), "parent cannot take this ticket now; nothing was done."),
     (Outcome(False, "no_target_given"), "Pick a repo to move the ticket to; nothing was done."),
     (Outcome(False, "pushed", {"branch": "feature/ACME-1"}),
-     "This run pushed feature/ACME-1; use Drop instead; nothing was done."),
+     "This run pushed feature/ACME-1; it cannot go back to Unsorted or move; nothing was done."),
     (Outcome(False, "unmovable", {"repo": "app"}), "This ticket cannot leave app from here; nothing was done."),
 ]
 
