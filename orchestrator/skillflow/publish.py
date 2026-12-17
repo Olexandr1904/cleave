@@ -3,6 +3,7 @@ checked, Cleave's gates run on it (a failing one goes back to the session), and 
 opened as a PR ready for review, with the tracker writes."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,14 +27,24 @@ DESCRIPTION_LIMIT = 60000           # characters of the PR body (GitHub takes 65
 # commits on every run would otherwise gate for ever. Two: one move by hand and one by a gate are both gated.
 MAX_REGATES = 2
 _GATE_TAIL = 600                    # characters of a failing gate's output in the stop message
+# A line of a failing gate's output that names a file and a line (a lint or compiler finding) goes in the stop message
+# before the end of the output: that end is often only the tool's closing text.
+_FINDING = re.compile(r"\S+\.\w+:\d+(?::\d+)?")
+_FINDING_LINES = 20
+_FINDING_CHARS = 300
 _FORGE_REASON = 300
 FORGE_ERRORS = (RuntimeError, httpx.HTTPError)    # what the GitHub adapter raises when a request fails
 
 
 def _gate_detail(failures: list[GateResult]) -> str:
-    """Each failing gate's command, exit code and the end of its output, for the stop message."""
-    return "\n\n".join(f"{f.name}: `{f.command}` exited {f.exit_code}\n{f.output_tail.rstrip()[-_GATE_TAIL:]}"
-                       for f in failures)
+    """Each failing gate's command and exit code, the first lines of its output that name a file and a line, and
+    the end of its output, for the stop message."""
+    blocks = []
+    for f in failures:
+        findings = [line.strip()[:_FINDING_CHARS] for line in f.output_tail.splitlines() if _FINDING.search(line)]
+        blocks.append("\n".join([f"{f.name}: `{f.command}` exited {f.exit_code}", *findings[:_FINDING_LINES],
+                                 f.output_tail.rstrip()[-_GATE_TAIL:]]))
+    return "\n\n".join(blocks)
 
 
 class PublishSteps:
@@ -73,25 +84,37 @@ class PublishSteps:
 
     async def _gates(self, repo: SkillRepo, run: SkillRun) -> list[GateResult]:
         """Cleave's gates on the checked tree. A failing gate goes back to the session, at most gate_rounds times,
-        and its fix is checked and gated again; then the run goes on to the push with the commit they passed: the
-        head read before they ran, so a commit made while they ran is gated again by the push step."""
+        and its fix is checked and gated again; gates that fail again on the commit they failed on (the fix turn
+        committed nothing) stop the run at once. A stop shows the failing gates and the session's last answer. Then
+        the run goes on to the push with the commit they passed: the head read before they ran, so a commit made
+        while they ran is gated again by the push step."""
         if run.state != "gates":    # a re-gate of the push step finds the run in its gates already
             run.state_at = self._stamp()
         run.state = "gates"
         self._save(run)
         self._emit(run)
+        failed_on: str | None = None    # the head the last failing gates judged
+        answer = ""                     # the session's answer to the last fix turn
         while True:
             judged = await self._head(repo, run)
             results = await self._run_gates(repo, run)
             if not (failures := failing(results)):
                 break
+            names = ", ".join(f.name for f in failures)
+            detail = repo.checkout.redact(_gate_detail(failures))
+            if answer:
+                detail += f"\n\n{relay(answer, run.ticket_id)}"
+            # A fix turn that committed nothing (it declined a finding outside the change, say, or asked the operator)
+            # leaves the same commit: more rounds would only run the same gates on it again. The one run after it is
+            # kept for a gate that fails now and then.
+            if judged == failed_on:
+                raise Stop(f"gates still failing: {names}; the fix turn committed nothing", detail)
             if run.gate_round >= repo.cfg.skill_flow.gate_rounds:
-                names = ", ".join(f.name for f in failures)
-                raise Stop(f"gates still failing after {run.gate_round} rounds: {names}",
-                           repo.checkout.redact(_gate_detail(failures)))
+                raise Stop(f"gates still failing after {run.gate_round} rounds: {names}", detail)
+            failed_on = judged
             run.gate_round += 1
-            text = await self._publish_turn(repo, run, fix_prompt(failures, self._description_path(repo, run)))
-            await self._check_commit(repo, run, text)
+            answer = await self._publish_turn(repo, run, fix_prompt(failures, self._description_path(repo, run)))
+            await self._check_commit(repo, run, answer)
         run.gated_sha = judged
         run.phase = "push"
         self._save(run)

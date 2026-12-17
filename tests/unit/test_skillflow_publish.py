@@ -29,6 +29,12 @@ def ready(tmp_path, texts=(FIXED, "Committed."), **kwargs):
     return rig
 
 
+def fix_turns_commit(rig, *calls):
+    """Each of the turns `calls` (by index) commits: it moves the worktree's HEAD to a sha of its own."""
+    for call in calls:
+        rig.llm.after_call[call] = lambda sha=str(call) * 40: setattr(rig.checkout, "sha", sha)
+
+
 def raising(error):
     async def call(*args, **kwargs):
         raise error
@@ -92,10 +98,12 @@ async def test_a_failing_gate_goes_back_to_the_session(tmp_path):
 async def test_gates_that_keep_failing_stop_the_run(tmp_path):
     rig = Rig(tmp_path, texts=[FIXED, "Committed.", "Tried.", "Tried again."], gates={"test": "echo FAILED LoginTest; exit 1"})
     rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")] * 3; rig.write_description("d")
+    fix_turns_commit(rig, 2, 3)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round) == ("stopped", "gates", 2)
     assert run.reason == "gates still failing after 2 rounds: test" and len(rig.llm.calls) == 4
     assert "FAILED LoginTest" in rig.notifier.sent[-1].text and rig.vcs.opened == []
+    assert "Tried again." in rig.notifier.sent[-1].text
 
 async def test_approve_after_failing_gates_runs_them_again_without_a_session(tmp_path):
     rig = Rig(tmp_path, texts=[FIXED, "Committed."], gates={"test": "test -f fixed.flag"}, gate_rounds=0)
@@ -307,6 +315,7 @@ async def test_gates_taken_again_check_the_tree_first(tmp_path):
 async def test_a_usage_limit_in_a_fix_turn_keeps_its_round(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", QuotaExhaustedError("l", retry_at=None), "Tried."],
                 gates={"test": "false"})
+    fix_turns_commit(rig, 3)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round) == ("deferred", "gates", 1)
     rig.clock.advance(hours=2)
@@ -451,6 +460,7 @@ async def test_a_cut_fix_turns_uncommitted_edit_is_never_what_the_gates_judge(tm
 async def test_approve_on_gates_checks_and_gates_again_with_all_the_rounds_and_no_commit_turn(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried.", "Tried again.", "Third.", "Fourth."],
                 gates={"test": "false"})
+    fix_turns_commit(rig, 2, 3, 4, 5)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round, len(rig.llm.calls)) == ("stopped", "gates", 2, 4)
     rig.store.claim(run.id, ("stopped",), NOW, "queued")
@@ -464,6 +474,7 @@ async def test_the_fake_tests_gate_goes_through_the_fix_loop_and_stops(tmp_path)
     test.parent.mkdir(parents=True)
     test.write_text('val source = File("app/src/main/java/Login.kt").readText()\n')
     rig.checkout.files = ["app/src/test/LoginTest.kt"]
+    fix_turns_commit(rig, 2, 3)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round, len(rig.llm.calls)) == ("stopped", "gates", 2, 4)
     assert run.reason == "gates still failing after 2 rounds: fake-tests"
@@ -559,6 +570,7 @@ async def test_approve_on_commit_asks_for_the_commit_again_and_gives_the_rounds_
     rig = ready(tmp_path, texts=[FIXED, "Committed.", "Could not commit.", "Committed now.", "Tried.", "Again."],
                 gates={"test": "false"})
     rig.checkout.states = [("ACME-1-fix", ""), ("ACME-1-fix", "not committed: M a.kt"), ("ACME-1-fix", "")]
+    fix_turns_commit(rig, 4, 5)
     run = await rig.go()                                   # commit ok, gates fail, fix turn, its check fails
     assert (run.state, run.phase, run.gate_round, len(rig.llm.calls)) == ("stopped", "commit", 1, 3)
     rig.store.claim(run.id, ("stopped",), NOW, "queued")
@@ -947,3 +959,51 @@ async def test_a_standalone_run_on_a_reviewed_repo_leaves_its_pr_to_reviewer_mod
     rig.runner._repos[SCOPE] = replace(rig.repo, reviewed=True)
     await rig.go()
     assert "Next: reviewer mode takes the PR from here" in rig.notifier.sent[-1].text
+
+
+# --- the gate loop: a fix turn that commits nothing ends it; finding lines first ---
+
+async def test_a_fix_turn_that_commits_nothing_stops_at_once(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Out of scope: not mine to fix."],
+                gates={"test": "echo FAILED LoginTest; exit 1"})
+    run = await rig.go()
+    assert (run.state, run.phase) == ("stopped", "gates")
+    assert run.reason == "gates still failing: test; the fix turn committed nothing" and len(rig.llm.calls) == 3
+    text = rig.notifier.sent[-1].text
+    assert "FAILED LoginTest" in text and "Out of scope: not mine to fix." in text
+
+async def test_a_flaky_gate_passes_when_run_again_after_a_fix_turn_with_no_commit(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Nothing to fix."],
+                gates={"test": "test -f once.flag || { touch once.flag; exit 1; }"})
+    run = await rig.go()
+    assert run.state == "pr_open" and len(rig.llm.calls) == 3
+
+async def test_approve_after_a_fix_turn_that_committed_nothing_gives_a_fix_turn_again(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Out of scope.", "Fixed."], gates={"test": "test -f fixed.flag"})
+    run = await rig.go()
+    assert (run.state, run.phase, len(rig.llm.calls)) == ("stopped", "gates", 3)
+    rig.llm.after_call[3] = lambda: (rig.worktree / "fixed.flag").touch()
+    rig.store.claim(run.id, ("stopped",), NOW, "queued")
+    run = await rig.go()
+    assert run.state == "pr_open" and len(rig.llm.calls) == 4
+
+async def test_the_stop_message_puts_finding_lines_first(tmp_path):
+    output = tmp_path / "lint.txt"                       # read by the gate: its command must not show the finding
+    output.write_text("/w/app/src/Foo.kt:428:34: Argument should be on a separate line [ArgumentListWrapping]\n"
+                      + "z" * 2000)
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    run = await rig.go()
+    assert run.state == "stopped" and "Foo.kt:428:34" in rig.notifier.sent[-1].text
+
+async def test_finding_lines_in_the_stop_message_are_bounded(tmp_path):
+    lines = [f"src/F{i}.kt:{i}:1: x [Rule]" for i in range(100)]
+    lines[0] += " " + "y" * 400                          # a finding longer than the cut
+    output = tmp_path / "lint.txt"
+    output.write_text("\n".join(lines) + "\n")
+    gate = f"cat {output}; exit 1"
+    rig = ready(tmp_path, gates={"lint": gate}, gate_rounds=0)
+    await rig.go()
+    text = rig.notifier.sent[-1].text
+    tail = output.read_text().rstrip()[-600:]
+    block = text.split(f"lint: `{gate}` exited 1\n")[1].split(tail)[0].splitlines()
+    assert block == [line[:300] for line in lines[:20]]
