@@ -137,6 +137,7 @@ TEXTS: dict[str, str] = {
     "Moved to {repo}; a new run is queued.": "Перенесено в {repo}; новий запуск у черзі.",
     "Not moved to {repo}: {reason}. The ticket is back in Unsorted.":
         "Не перенесено в {repo}: {reason}. Тікет знову в Unsorted.",
+    "Not moved to {repo}: {reason}. Not all of it is done.": "Не перенесено в {repo}: {reason}. Зроблено не все.",
     "Not moved to {repo}: {reason}.": "Не перенесено в {repo}: {reason}.",
     "Not done: {problems}.": "Не зроблено: {problems}.",
     "That repo cannot take this ticket now; nothing was done.": "Цей репозиторій зараз не може взяти цей тікет; нічого не зроблено.",

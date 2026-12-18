@@ -69,10 +69,10 @@ class AssignedStore:
         return None if found is None else AssignedRead(*found)
 
     def forget(self, project: str) -> None:
-        """The project has no To do column any more: its list, its hidden tickets and its read go."""
+        """The project has no To do column any more: its list and its read go. Its hidden tickets stay (the column
+        may come back); only prune_hidden forgets them."""
         with self._lock:
             self._conn.execute("DELETE FROM assigned_tickets WHERE project = ?", (project,))
-            self._conn.execute("DELETE FROM hidden_tickets WHERE project = ?", (project,))
             self._conn.execute("DELETE FROM assigned_reads WHERE project = ?", (project,))
 
     def projects(self) -> list[str]:

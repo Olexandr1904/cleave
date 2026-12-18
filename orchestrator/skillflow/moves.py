@@ -62,11 +62,8 @@ class TicketMoves:
     async def unsort(self, run: SkillRun) -> MoveResult:
         project_id, _, repo_id = run.scope.partition("/")
         problems: list[str] = []
-        label = self._label(project_id, repo_id)
-        # The trigger labels too: a ticket with them and no repo label is taken by nothing but Unsorted's Take, which
-        # writes them again.
-        labels = [label, *self._projects[project_id].config.tracker.jira.trigger_labels] if label else []
-        status = await self._restore(run, project_id, labels, problems)
+        status = await self._restore(run, project_id, self._unsorted(project_id, self._label(project_id, repo_id)),
+                                     problems)
         return MoveResult(False, tuple(problems), status, False, "")
 
     async def move(self, run: SkillRun, repo_id: str, text: str) -> MoveResult:
@@ -128,7 +125,7 @@ class TicketMoves:
                     return MoveResult(False, tuple(problems), "", False, f"taken into another repo, not {repo_id}")
         if reason:
             # In neither repo otherwise: the label scan refuses a ticket that has any run, even an ended one.
-            status = await self._restore(run, project_id, [new_label] if new_label else [], problems)
+            status = await self._restore(run, project_id, self._unsorted(project_id, new_label), problems)
             return MoveResult(False, tuple(problems), status, True, reason)
         return MoveResult(True, tuple(problems), "", False, "")
 
@@ -136,6 +133,12 @@ class TicketMoves:
         """The repo's label on the tracker; "" in a label-free organization, which writes none."""
         project = self._projects[project_id]
         return "" if is_label_free(project) else project.repos[repo_id].tracker_label
+
+    def _unsorted(self, project_id: str, label: str) -> list[str]:
+        """The labels that leave the ticket on its way back to Unsorted: the repo's `label` and the trigger labels (a
+        ticket with them and no repo label is taken by nothing but Unsorted's Take, which writes them again); none in
+        a label-free organization."""
+        return [label, *self._projects[project_id].config.tracker.jira.trigger_labels] if label else []
 
     async def _restore(self, run: SkillRun, project_id: str, labels: list[str], problems: list[str]) -> str:
         """Back to Unsorted's writes: `labels` removed, the status from before the take, then the comment, which says
@@ -171,10 +174,10 @@ class TicketMoves:
 
 def _handoff(run: SkillRun, old_repo: str, text: str) -> str:
     """handoff.md of Move's new run, beside its ticket files: where the ticket came from, the old run's outcome and its
-    session's last text."""
+    last message about it, as relayed to the operator."""
     outcome = f"\n\nIts outcome there: {run.outcome}" if run.outcome else ""
     return (f"# Handoff from {old_repo}\n\nThis ticket was moved here from the repo {old_repo}.{outcome}\n\n"
-            f"## The last text of the session in {old_repo}\n\n{text}\n")
+            f"## Cleave's last message about this run (as relayed to the operator)\n\n{text}\n")
 
 
 def _comment(run: SkillRun, *, restored: bool) -> str:

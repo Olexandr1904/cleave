@@ -207,7 +207,7 @@ NEW = [
     (Outcome(True, "move_fell_back", {"repo": "parent", "reason": "paused", "problems": ""}),
      "Not moved to parent: paused. The ticket is back in Unsorted."),
     (Outcome(True, "move_fell_back", {"repo": "parent", "reason": "paused", "problems": "status not restored: X"}),
-     "Not moved to parent: paused. The ticket is back in Unsorted. Not done: status not restored: X."),
+     "Not moved to parent: paused. Not all of it is done. Not done: status not restored: X."),
     (Outcome(True, "move_not_done", {"repo": "parent", "reason": "taken into another repo, not parent",
                                      "problems": ""}),
      "Not moved to parent: taken into another repo, not parent."),

@@ -125,10 +125,9 @@ def test_prune_hidden_keeps_only_the_given_keys_of_the_project(store):
     assert store.hidden_keys("acme") == set()
 
 
-def test_forget_drops_the_projects_hidden_tickets(store):
+def test_forget_keeps_the_projects_hidden_tickets(store):
+    """A project that loses its list for a while (a repo paused off the skill flow) keeps what was hidden in it."""
     store.replace("acme", [_ticket("ACME-1")], T0)
-    store.replace("other", [_ticket("ACME-1")], T0)
     store.hide("acme", "ACME-1", T1)
-    store.hide("other", "ACME-1", T1)
     store.forget("acme")
-    assert store.hidden("acme") == [] and store.hidden_keys("other") == {"ACME-1"}
+    assert store.listed("acme") == [] and store.hidden_keys("acme") == {"ACME-1"}

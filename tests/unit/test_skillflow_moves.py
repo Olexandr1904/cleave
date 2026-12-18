@@ -228,6 +228,7 @@ async def test_move_labelled_swaps_labels_and_takes(rig):
     [(run_id, facts, handoff)] = rig.take.stored
     assert run_id == new.id and facts["status"] == "Open" and new.facts == facts
     assert "The fix belongs in the parent repo." in handoff
+    assert "## Cleave's last message about this run (as relayed to the operator)" in handoff
     assert "app" in handoff and "no app fix" in handoff
     assert new.updated_at == new.created_at
 
@@ -245,8 +246,8 @@ async def test_move_refused_falls_back_to_unsorted(rig):
     result = await rig.moves().move(rig.run(facts={"status": "Open"}), "parent", "text")
     names = [call[0] for call in rig.tracker.calls]
     assert names == ["remove_labels", "add_labels", "take", "remove_labels", "transition_ticket", "add_comment"]
-    # Only the target's label: Move keeps the trigger labels.
-    assert rig.tracker.calls[3] == ("remove_labels", "ACME-1", ["parent"])
+    # Back in Unsorted as unsort leaves it: the target's label and the trigger labels, in one write.
+    assert rig.tracker.calls[3] == ("remove_labels", "ACME-1", ["parent", "ai-pipeline"])
     assert (result.taken, result.fell_back, result.reason, result.status) == (False, True, "paused", "Open")
     assert rig.store.runs_for_ticket("acme/parent", "ACME-1") == []
 

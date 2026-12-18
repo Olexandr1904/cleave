@@ -106,8 +106,12 @@ def outcome_text(outcome: Outcome) -> str:
     if code == "moved":
         return _not_done(tr("Moved to {repo}; a new run is queued.", repo=values["repo"]), values)
     if code == "move_fell_back":
-        return _not_done(tr("Not moved to {repo}: {reason}. The ticket is back in Unsorted.", repo=values["repo"],
-                            reason=values["reason"]), values)
+        # As unsort's: a write that failed may be a label's, so the ticket is not said to be back in Unsorted.
+        if values.get("problems"):
+            return _not_done(tr("Not moved to {repo}: {reason}. Not all of it is done.", repo=values["repo"],
+                                reason=values["reason"]), values)
+        return tr("Not moved to {repo}: {reason}. The ticket is back in Unsorted.", repo=values["repo"],
+                  reason=values["reason"])
     if code == "move_not_done":
         return _not_done(tr("Not moved to {repo}: {reason}.", repo=values["repo"], reason=values["reason"]), values)
     if code == "no_target":
