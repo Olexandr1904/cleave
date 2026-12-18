@@ -57,8 +57,8 @@ async def capture_fix(worktree: Path, patch: Path, protected: list[str], *, time
     Everything in the worktree is staged and written to `patch` as a binary-safe diff against the head (no
     external diff, no textconv); a binary file counts 0 added and 0 deleted lines. A patch over MAX_PATCH_BYTES
     is deleted and raises FixError, as does a failed git command, and a worktree that holds a nested git
-    repository. `protected`: patterns (fnmatch, any case) whose paths are listed, since such a fix is never
-    pushed."""
+    repository. `protected`: patterns (fnmatch, any case) whose paths are listed, since such a fix is pushed only
+    on "push anyway"."""
     patch.unlink(missing_ok=True)  # an earlier run's: no patch must mean no file
     # Before any git runs here: the session can write a `.git` into a directory below the worktree. git would
     # stage that directory as a link to a commit, and where the head has a submodule at it, git starts a git of

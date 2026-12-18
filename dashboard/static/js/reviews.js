@@ -401,7 +401,7 @@ function fixHtml(detail) {
   const pushed = detail.pushed_sha
     ? `Pushed <code>${esc(detail.pushed_sha.slice(0, 9))}</code>` : 'Not pushed yet: push here or in Telegram.';
   const guarded = fix.protected.length
-    ? `<div class="review-body">Protected files, never pushed: ${esc(fix.protected.join(', '))}</div>` : '';
+    ? `<div class="review-body">Protected files, pushed only on "push anyway": ${esc(fix.protected.join(', '))}</div>` : '';
   const patch = detail.fix_patch == null ? '' : details('patch', false, 'Patch',
     `<pre class="report-content">${esc(detail.fix_patch)}</pre>`, 'review-raw');
   const checked = `${fix.lint && fix.lint.result === 'passed' ? 'lint passed, ' : ''}not built or tested by Cleave`;
@@ -793,7 +793,8 @@ async function onPrMove(view, btn) {
 }
 
 // A card's or the panel header's main button: a GitHub move (onPrMove), or Cleave's: the PR's detail, read at the
-// click, gives its command (mainCommand). A push of protected files and a post of the review ask first.
+// click, gives its command (mainCommand). A push anyway (protected files or a failed lint) and a post of the review
+// ask first.
 async function onMainButton(view, btn) {
   if (running.has(rowKey(btn.dataset.scope, Number(btn.dataset.number)))) {
     busy({ scope: btn.dataset.scope, number: Number(btn.dataset.number) });
