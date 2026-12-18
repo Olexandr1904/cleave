@@ -2270,6 +2270,27 @@ async def test_lint_that_cannot_run_is_not_a_failure(tmp_path, monkeypatch, capl
     assert not rig.slot.locked() and not (tmp_path / "m").exists() and len(rig.chat.texts) == 1
     assert "secret detail" not in caplog.text
 
+async def test_lint_findings_fail_it_whatever_else_the_run_printed(tmp_path, monkeypatch):
+    # A chained run: the lint found a problem in the fix, then a later task ran out of memory.
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "$PWD/app/A.kt:3:1: too long [MaxLineLength]"; '
+                   'echo "Exception in thread main java.lang.OutOfMemoryError: GC overhead limit exceeded"; exit 1')
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "failed", "reason": "the lint found problems",
+                               "lines": ["app/A.kt:3:1: too long [MaxLineLength]"]}
+
+async def test_lint_finding_in_a_file_named_like_a_build_tool_failure_fails_it(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "$PWD/app/OutOfMemoryErrorHandler.kt:3:1: too long"; exit 1')
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "failed", "reason": "the lint found problems",
+                               "lines": ["app/OutOfMemoryErrorHandler.kt:3:1: too long"]}
+
+async def test_lint_could_not_run_reason_strips_the_worktree(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch,
+                   'echo "java.lang.OutOfMemoryError: Java heap space, writing $PWD/build/kotlin/cache"; exit 1')
+    _, run = await run_address(rig)
+    line = "java.lang.OutOfMemoryError: Java heap space, writing build/kotlin/cache"
+    assert run.fix["lint"] == not_run(f"the lint could not run: {line}", [line])
+
 async def test_lint_that_rewrites_files_fails(tmp_path, monkeypatch):
     rig = lint_rig(tmp_path, monkeypatch, ":")
     rig.rewrote = "app/A.kt"

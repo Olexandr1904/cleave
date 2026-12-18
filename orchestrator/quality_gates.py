@@ -59,7 +59,9 @@ class GateResult:
             return ""
         if self.exit_code in _DID_NOT_RUN:
             return _DID_NOT_RUN[self.exit_code]
-        match = _COULD_NOT_RUN.search(self.output_tail)
+        # A line that names a place in the code is about the code, even one in `OutOfMemoryErrorHandler.kt`.
+        tool_lines = "\n".join(line for line in self.output_tail.splitlines() if not _FINDING.search(line))
+        match = _COULD_NOT_RUN.search(tool_lines)
         return match.group(0).strip()[:300] if match else ""
 
 

@@ -798,8 +798,12 @@ class JobRunner:
         output = ctx.clone.redact(redact(result.stdout + result.stderr, values))
         # Masked alike: a build variable may hold the start of the worktree's path.
         prefix = ctx.clone.redact(redact(f"{paths.worktree}/", values))
-        lines = gate_findings(output, strip_prefix=prefix, width=_LINT_WIDTH) or _tail(output, prefix)
-        if why := GateResult("lint", command, result.returncode, True, output).could_not_run:
+        findings = gate_findings(output, strip_prefix=prefix, width=_LINT_WIDTH)
+        lines = findings or _tail(output, prefix)
+        # A finding is about the fix, whatever else the run printed: a chained run's later task may still have run
+        # out of memory. The build tool's words go into the reason without the worktree's path, as the lines do.
+        gate = GateResult("lint", command, result.returncode, True, output.replace(prefix, ""))
+        if not findings and (why := gate.could_not_run):
             return _lint_not_run(f"the lint could not run: {why}", lines)
         if result.returncode != 0:
             return {"result": "failed", "reason": _LINT_FOUND, "lines": lines}

@@ -106,6 +106,12 @@ def test_failing_tests_are_a_gate_that_ran():
     assert _result(FAILING_TESTS).could_not_run == ""
 
 
+def test_a_finding_in_a_file_named_like_a_build_tool_failure_is_a_gate_that_ran():
+    # A finding line is about the code: the build tool's own words are looked for in the other lines only.
+    output = "app/src/OutOfMemoryErrorHandler.kt:3:1: Exceeded max line length [MaxLineLength]\nBUILD FAILED\n"
+    assert _result(output).could_not_run == ""
+
+
 def test_a_passed_gate_ran():
     assert _result(OUT_OF_MEMORY, exit_code=0).could_not_run == ""
 
