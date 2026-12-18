@@ -174,6 +174,29 @@ async def test_exact_worktree_names_a_file_left_beside_the_fix(wt, tmp_path, mon
     monkeypatch.setattr(fix_module, "_git", clean_that_leaves_one)
     assert await exact_worktree(wt) == "left.txt"
 
+@pytest.fixture
+def submodule_wt(tmp_path, repo):
+    """wt, at a head with a submodule at libs/foo that was never set up: git checks out an empty directory."""
+    commit = git("rev-parse", "HEAD", cwd=repo)
+    git("update-index", "--add", "--cacheinfo", f"160000,{commit},libs/foo", cwd=repo)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "submodule", cwd=repo)
+    git("-c", "core.symlinks=false", "worktree", "add", "--detach", str(tmp_path / "wt"), "HEAD", cwd=repo)
+    return tmp_path / "wt"
+
+async def test_exact_worktree_names_a_file_inside_a_submodules_directory(submodule_wt, tmp_path):
+    # git lists nothing below a submodule's path: add -A skips the file, clean leaves it, status is silent. Gradle
+    # would still run it, where the repo's settings include that module.
+    wt = submodule_wt
+    assert (wt / "libs" / "foo").is_dir() and not any((wt / "libs" / "foo").iterdir())
+    (wt / "a.txt").write_text("changed\n")
+    (wt / "libs" / "foo" / "build.gradle").write_text("evil\n")
+    fix = await capture_fix(wt, tmp_path / "p", list(BUILD_LOGIC))
+    assert [f["path"] for f in fix["files"]] == ["a.txt"] and fix["protected"] == []
+    assert await exact_worktree(wt) == "libs/foo/build.gradle"
+    (wt / "libs" / "foo" / "build.gradle").unlink()
+    assert await exact_worktree(wt) == ""   # the staged fix, and the submodule's empty directory
+    assert (wt / "a.txt").read_text() == "changed\n"
+
 async def test_lint_changes_names_a_tracked_file_the_lint_rewrote(wt, tmp_path):
     (wt / "a.txt").write_text("changed\n")
     await capture_fix(wt, tmp_path / "p", [])

@@ -770,8 +770,6 @@ class JobRunner:
             return _lint_not_run(f"the fix touches files outside reviewer.process.lint_paths: {outside}")
         if not_plain(base):  # it goes into a shell command
             return _lint_not_run(_LINT_BASE)
-        if left := await exact_worktree(paths.worktree):
-            return _lint_not_run(f"the job left a file outside the fix: {left}")
         try:
             env = skill_env(self._environ, list(ctx.build_env), *ctx.commit_author,
                             cleave_attribution=ctx.cleave_attribution)
@@ -784,6 +782,9 @@ class JobRunner:
             except asyncio.TimeoutError:
                 return _lint_not_run(_LINT_SLOT_BUSY)
         try:
+            # The last look before the command, not before the wait for the slot, which can take half an hour.
+            if left := await exact_worktree(paths.worktree):
+                return _lint_not_run(f"the job left a file outside the fix: {left}")
             result = await run_command(["/bin/sh", "-c", command], cwd=paths.worktree, env=env,
                                        timeout=LINT_TIMEOUT)
         finally:

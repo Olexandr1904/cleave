@@ -2181,15 +2181,28 @@ async def test_lint_never_runs_on_protected_files(tmp_path, monkeypatch):
     assert run.fix["protected"] == ["App/Build.Gradle.kts"]
     assert run.fix["lint"] == not_run("the fix touches protected files")
 
+def spy_exact(rig, monkeypatch):
+    """Whether the build slot was held at each exact_worktree call of the rig, in a list."""
+    held, fake = [], runner_module.exact_worktree   # the rig's fake
+    async def spy(worktree, **kw):
+        held.append(rig.slot.locked())
+        return await fake(worktree, **kw)
+    monkeypatch.setattr(runner_module, "exact_worktree", spy)
+    return held
+
 async def test_lint_waits_for_an_exact_worktree(tmp_path, monkeypatch):
     rig = lint_rig(tmp_path, monkeypatch, ":")
     rig.left = "buildSrc/build.gradle"
+    held = spy_exact(rig, monkeypatch)
     job, run = await run_address(rig)
     assert rig.state(job) == ("done", "") and rig.calls == ["capture", "exact"]   # no command
+    assert held == [True] and not rig.slot.locked()
     assert run.fix["lint"] == not_run("the job left a file outside the fix: buildSrc/build.gradle")
     rig = lint_rig(tmp_path / "second", monkeypatch, ":")
+    held = spy_exact(rig, monkeypatch)
     await run_address(rig)
-    assert rig.calls.index("exact") < rig.calls.index("command")
+    # Inside the slot, right before the command.
+    assert held == [True] and rig.calls[rig.calls.index("exact") + 1] == "command"
 
 async def test_lint_output_and_environment_hold_no_secret(tmp_path, monkeypatch):
     rig = lint_rig(tmp_path, monkeypatch, f'env; echo "app/A.kt:1: {CLONE_TOKEN}"; echo {CLONE_TOKEN}; exit 1',

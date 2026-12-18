@@ -92,17 +92,35 @@ def matching_paths(paths: list[str], patterns: list[str]) -> list[str]:
 
 async def exact_worktree(worktree: Path, *, timeout: float = 300.0) -> str:
     """After capture_fix: remove every untracked and ignored file, so the worktree holds the head and the staged fix
-    alone; "" then, else the first path still left. An ignored file never reaches the patch, so the protected check
-    never sees it, and a build would still read it (a `buildSrc/` that ignores itself)."""
+    alone; "" then, else the first path still left: a file or symlink the index does not hold, or a directory that
+    cannot be listed. An ignored file never reaches the patch, so the protected check never sees it, and a build
+    would still read it (a `buildSrc/` that ignores itself)."""
     await _git(worktree, ["clean", "-ffdqx"], timeout)
-    status = await _git(worktree, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all"],
-                        timeout)
-    entries = iter(status.split("\0"))
-    for entry in entries:
-        if entry[:2] in ("??", "!!"):
-            return entry[3:]
-        if "R" in entry[:2] or "C" in entry[:2]:
-            next(entries, None)   # a rename's or copy's source path
+    tracked = set(filter(None, (await _git(worktree, ["ls-files", "-z"], timeout)).split("\0")))
+    return await asyncio.to_thread(_untracked_entry, worktree, tracked)
+
+
+def _untracked_entry(worktree: Path, tracked: set[str]) -> str:
+    """The first file or symlink below the worktree whose path is not in `tracked`, or the first directory that
+    cannot be listed; "" when there is none. Asked of the file system, not of git: git lists nothing below a
+    submodule's path, so a file there is neither staged, cleaned nor reported, and a build that includes the module
+    would run it. The root's `.git` pointer is skipped; a symlink is never followed."""
+    def unlisted(error: OSError) -> None:
+        raise error
+    try:
+        for root, dirs, files in os.walk(worktree, onerror=unlisted):
+            here = os.path.relpath(root, worktree)
+            if here == ".":
+                dirs[:] = [name for name in dirs if name != ".git"]
+                files = [name for name in files if name != ".git"]
+            dirs.sort()
+            # os.walk lists a symlink to a directory with the directories, and does not go into it.
+            links = [name for name in dirs if os.path.islink(os.path.join(root, name))]
+            for name in sorted([*files, *links]):
+                if (path := os.path.normpath(os.path.join(here, name))) not in tracked:
+                    return path
+    except OSError as e:
+        return os.path.relpath(e.filename, worktree)
     return ""
 
 
