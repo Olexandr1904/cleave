@@ -782,6 +782,17 @@ async def test_tap_move_with_no_repo_of_the_targets_answers_no_target(tmp_path, 
     assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NO_TARGET
 
 
+async def test_tap_move_whose_tag_names_two_targets_does_nothing(tmp_path):
+    """Never one of the two chosen: the tap cannot tell which repo its button named."""
+    assert repo_tag("repo-72979") == repo_tag("repo-96802")
+    moves = FakeMoves()
+    moves.target_list = ["repo-96802", "repo-72979"]
+    rig = Rig(tmp_path, moves=moves)
+    run = rig.parked("stopped")
+    await rig.replies.handle_callback("sk_mv", f"{run.id}:{repo_tag('repo-72979')}", CHAT, rig.message_id)
+    assert moves.calls == [] and rig.store.run(run.id).state == "stopped" and rig.answers[-1] == NO_TARGET
+
+
 async def test_tap_move_to_a_repo_gone_on_an_older_message_answers_not_latest(tmp_path):
     moves = FakeMoves()
     rig = Rig(tmp_path, moves=moves)

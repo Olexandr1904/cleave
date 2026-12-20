@@ -134,7 +134,11 @@ class SkillReplies:
                 await self._answer(run, chat_id, message_id, outcome_text(refusal))
                 return
             # The repo the button named, among the targets as they are now; never another one.
-            target = next((repo for repo in self._actions.targets(run) if repo_tag(repo) == tag), "")
+            named = [repo for repo in self._actions.targets(run) if repo_tag(repo) == tag]
+            if len(named) > 1:   # the tag names two targets: the tap cannot tell which, so neither is chosen
+                await self._answer(run, chat_id, message_id, tr(_NO_TARGET))
+                return
+            target = named[0] if named else ""
             if not target:   # no longer a target since the message, or a tap on an older message
                 await self._answer(run, chat_id, message_id,
                                    tr(_NO_TARGET if message_id in run.ask_message_ids else _NOT_LATEST))

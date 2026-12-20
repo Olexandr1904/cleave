@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,7 +65,7 @@ MOVES_PER_ROW, MOVES_LIMIT = 2, 6
 def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) -> list[Button]:
     """The buttons of the run's message for what it `offers` (SkillActions.offers): Approve and Drop, Back to
     Unsorted on a row of its own, and a Move a repo of the first MOVES_LIMIT `targets` (named by repo_tag), two a row,
-    on the rows after."""
+    on the rows after. Targets whose tags collide get no button: a tap could not tell them apart."""
     buttons = []
     if "approve" in offers:
         buttons.append(Button(tr("Approve"), f"sk_ok:{run.id}"))
@@ -73,6 +74,8 @@ def run_buttons(run: SkillRun, offers: Sequence[str], targets: Sequence[str]) ->
     if "unsort" in offers:
         buttons.append(Button(tr("Back to Unsorted"), f"sk_un:{run.id}", row=1))
     if "move" in offers:
+        tags = Counter(repo_tag(repo) for repo in targets)
+        targets = [repo for repo in targets if tags[repo_tag(repo)] == 1]
         buttons.extend(Button(tr("Move → {repo}", repo=repo), f"sk_mv:{run.id}:{repo_tag(repo)}",
                               row=2 + n // MOVES_PER_ROW)
                        for n, repo in enumerate(targets[:MOVES_LIMIT]))

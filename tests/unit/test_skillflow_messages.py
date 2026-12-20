@@ -61,6 +61,12 @@ def test_a_move_buttons_data_fits_telegrams_64_bytes():
     [button] = run_buttons(run, ("move",), ["a-repo-id-much-longer-than-anything-telegram-could-carry-" * 3])
     assert len(button.action.encode()) < 64 and button.action.startswith(f"sk_mv:{'f' * 32}:")
 
+def test_move_buttons_leave_out_targets_whose_tags_collide():
+    """A tap could not tell the two apart: neither is drawn."""
+    assert repo_tag("repo-72979") == repo_tag("repo-96802")
+    buttons = run_buttons(replace(RUN, state="stopped"), ("move",), ["repo-72979", "parent", "repo-96802"])
+    assert [(b.label, b.row) for b in buttons] == [("Move → parent", 2)]
+
 def test_repo_tag_is_eight_hex_characters_of_the_repos_sha1():
     assert repo_tag("parent") == hashlib.sha1(b"parent").hexdigest()[:8] != repo_tag("web")
 
