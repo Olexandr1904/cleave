@@ -2232,6 +2232,16 @@ async def test_lint_elsewhere_with_a_rewrite_fails(tmp_path, monkeypatch):
     assert run.fix["lint"] == {"result": "failed", "reason": "the lint rewrote app/src/test/B.kt",
                                "lines": ["app/src/test/B.kt:3:1: msg [Rule]"]}
 
+async def test_lint_counts_a_finding_printed_twice_once(tmp_path, monkeypatch):
+    # A chained lint (several Gradle runs) prints the same finding once per run.
+    rig = lint_rig(tmp_path, monkeypatch, detekt("app/src/test/B.kt:3", "app/src/test/B.kt:4", "app/src/test/B.kt:3"))
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "passed", "elsewhere": 2,
+                               "lines": ["app/src/test/B.kt:3:1: msg [Rule]", "app/src/test/B.kt:4:1: msg [Rule]"]}
+    rig = lint_rig(tmp_path / "own", monkeypatch, detekt("app/src/A.kt:3", "app/src/A.kt:3"))
+    _, run = await run_address(rig)
+    assert run.fix["lint"]["lines"] == ["app/src/A.kt:3:1: msg [Rule]"]
+
 async def test_lint_never_counts_a_compiler_warning(tmp_path, monkeypatch):
     # A deprecation warning in the fix's file, on a line it changed: warnings never fail a gate.
     rig = lint_rig(tmp_path, monkeypatch, 'echo "w: file://$PWD/app/src/A.kt:3:8 \'Old\' is deprecated."; '

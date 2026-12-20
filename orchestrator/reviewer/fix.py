@@ -152,9 +152,9 @@ async def changed_lines(worktree: Path, paths: list[str], *, timeout: float = 30
     lines = {}
     for path in paths:
         # One diff per path, named literally: a path in a patch's header comes back quoted, and a path with "[" in
-        # it would be a glob.
-        diff = await _git(worktree, ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-                                     "--no-renames", "HEAD", "--", f":(literal){path}"], timeout)
+        # it would be a glob. As text: the repo's attributes (-diff, binary) or a NUL byte would leave no hunk.
+        diff = await _git(worktree, ["diff", "--cached", "-U0", "--text", "--no-color", "--no-ext-diff",
+                                     "--no-textconv", "--no-renames", "HEAD", "--", f":(literal){path}"], timeout)
         lines[path] = {n for m in _HUNK.finditer(diff) for n in range(int(m[1]), int(m[1]) + int(m[2] or 1))}
     return lines
 

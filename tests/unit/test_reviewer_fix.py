@@ -262,6 +262,19 @@ async def test_changed_lines_are_the_new_side_of_each_hunk(wt, tmp_path):
                                               ".github/ci.yml": set()}
     assert await changed_lines(wt, ["a.txt"]) == {"a.txt": set()}   # not in the fix
 
+@pytest.mark.parametrize("attributes", ["*.kt -diff\n", "*.kt binary\n"])
+async def test_changed_lines_are_read_in_a_file_git_would_call_binary(wt, tmp_path, attributes):
+    # The repo's own attributes, or a NUL byte in the file, would make the diff "Binary files differ", without hunks.
+    (wt / ".gitattributes").write_text(attributes)
+    (wt / "A.kt").write_text("a\nb\nc\n")
+    (wt / "N.kt").write_text("a\0\nb\n")
+    git("add", ".", cwd=wt)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "kt", cwd=wt)
+    (wt / "A.kt").write_text("a\nB\nc\n")
+    (wt / "N.kt").write_text("a\0\nB\n")
+    await capture_fix(wt, tmp_path / "p", [])
+    assert await changed_lines(wt, ["A.kt", "N.kt"]) == {"A.kt": {2}, "N.kt": {2}}
+
 @pytest.mark.parametrize("fix, held", [
     ({}, False),
     ({"files": [], "protected": [], "bytes": 9}, False),

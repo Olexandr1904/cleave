@@ -826,8 +826,10 @@ class JobRunner:
         # Masked alike: a build variable may hold the start of the worktree's path.
         prefix = ctx.clone.redact(redact(f"{paths.worktree}/", values))
         # A compiler warning is no finding: warnings never fail a gate, and a deprecation is warned of on every build.
-        every = [line for line in gate_findings(output, strip_prefix=prefix, limit=sys.maxsize, width=_LINT_WIDTH)
-                 if not line.startswith("w: ")]
+        # Each finding once, in the order first printed: a chained lint (several Gradle runs) prints it once per run.
+        every = list(dict.fromkeys(
+            line for line in gate_findings(output, strip_prefix=prefix, limit=sys.maxsize, width=_LINT_WIDTH)
+            if not line.startswith("w: ")))
         findings = every[:_LINT_FINDINGS]
         lines = findings or _tail(output, prefix)
         # A finding is about the fix, whatever else the run printed: a chained run's later task may still have run
