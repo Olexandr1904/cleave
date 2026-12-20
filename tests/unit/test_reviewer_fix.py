@@ -4,8 +4,8 @@ import os, shutil, subprocess
 import pytest
 from orchestrator.reviewer import fix as fix_module
 from orchestrator.reviewer.fix import (
-    MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, exact_worktree, fix_summary, lint_changes, matching_paths,
-    needs_anyway, require_clean, staged_symlink,
+    MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, changed_lines, exact_worktree, fix_summary, lint_changes,
+    matching_paths, needs_anyway, require_clean, staged_symlink,
 )
 from orchestrator.reviewer.runner import BUILD_LOGIC
 
@@ -244,6 +244,23 @@ async def test_lint_changes_names_a_tracked_file_the_lint_rewrote(wt, tmp_path):
     (wt / "a.txt").write_text("rewritten by the lint\n")
     (wt / "report.txt").write_text("an untracked report\n")
     assert await lint_changes(wt) == "a.txt"
+
+async def test_changed_lines_are_the_new_side_of_each_hunk(wt, tmp_path):
+    (wt / "b.txt").write_text("1\n2\n3\n4\n5\n")
+    (wt / "app" / "src").mkdir(parents=True)
+    (wt / "app" / "src" / "a.kt").write_text("a\n")
+    git("add", ".", cwd=wt)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "b", cwd=wt)
+    (wt / "b.txt").write_text("1\n3\nfour\n5\nsix\n")    # 2 deleted, 4 changed, six added
+    (wt / "app" / "src" / "[ab].kt").write_text("x\ny\nz\n")   # a glob, if git read it as one
+    (wt / "app" / "src" / "a.kt").write_text("a\nb\n")
+    (wt / ".github" / "ci.yml").unlink()
+    fix = await capture_fix(wt, tmp_path / "p", [])
+    paths = [f["path"] for f in fix["files"]]
+    assert sorted(paths) == [".github/ci.yml", "app/src/[ab].kt", "app/src/a.kt", "b.txt"]
+    assert await changed_lines(wt, paths) == {"b.txt": {3, 5}, "app/src/[ab].kt": {1, 2, 3}, "app/src/a.kt": {2},
+                                              ".github/ci.yml": set()}
+    assert await changed_lines(wt, ["a.txt"]) == {"a.txt": set()}   # not in the fix
 
 @pytest.mark.parametrize("fix, held", [
     ({}, False),

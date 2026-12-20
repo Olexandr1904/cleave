@@ -332,17 +332,17 @@ ELSEWHERE = [f"app/src/test/B.kt:{n}:1: msg [Rule]" for n in range(1, 8)]
 PASSED_ELSEWHERE = {**FIX, "lint": {"result": "passed", "elsewhere": 9, "lines": ELSEWHERE}}
 
 
-def test_a_fix_that_passed_lint_on_its_files_counts_the_findings_elsewhere_and_shows_their_first_lines():
+def test_a_fix_that_passed_lint_on_its_changes_counts_the_findings_elsewhere_and_shows_their_first_lines():
     text = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, PASSED_ELSEWHERE)
     assert text.splitlines()[1:9] == [
-        "head 888888888 · 0 drafted replies · fix: 1 file, +1 −0 — lint passed on its files (9 findings elsewhere), "
-        "not built or tested here", "Lint findings in other files:", *ELSEWHERE[:5], ""]
+        "head 888888888 · 0 drafted replies · fix: 1 file, +1 −0 — lint passed on its changes (9 findings elsewhere), "
+        "not built or tested here", "Lint findings elsewhere:", *ELSEWHERE[:5], ""]
     assert 'Reply to this message: "push" · "diff" · "again: …"' in text
     one = {**FIX, "lint": {"result": "passed", "elsewhere": 1, "lines": ELSEWHERE[:1]}}
     findings = findings_message("acme/app", 108, "t", URL, "8" * 40, VERDICTS, {}, one).splitlines()
     assert findings[1:5] == [
-        "head 888888888 · 2 findings · fix: 1 file, +1 −0 — lint passed on its files (1 finding elsewhere), "
-        "not built or tested here", "Lint findings in other files:", ELSEWHERE[0], ""]
+        "head 888888888 · 2 findings · fix: 1 file, +1 −0 — lint passed on its changes (1 finding elsewhere), "
+        "not built or tested here", "Lint findings elsewhere:", ELSEWHERE[0], ""]
 
 
 def test_lint_findings_elsewhere_in_ukrainian_count_in_the_catalogue_and_keep_the_lines_raw():
@@ -351,9 +351,9 @@ def test_lint_findings_elsewhere_in_ukrainian_count_in_the_catalogue_and_keep_th
     with telegram_language(UKRAINIAN):
         text = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, fix)
     assert text.splitlines()[1:5] == [
-        "коміт 888888888 · 0 чернеток відповідей · виправлення: 1 файл, +1 −0 — лінт пройдено на його файлах "
-        "(2 зауваження в інших файлах), тут не зібрано й не протестовано",
-        "Зауваження лінту в інших файлах:", "app/src/test/B.kt:1:1: x", ELSEWHERE[1]]
+        "коміт 888888888 · 0 чернеток відповідей · виправлення: 1 файл, +1 −0 — лінт пройдено на його змінах "
+        "(2 зауваження поза ними), тут не зібрано й не протестовано",
+        "Зауваження лінту поза змінами виправлення:", "app/src/test/B.kt:1:1: x", ELSEWHERE[1]]
     assert marked_texts(text) == []
 
 
@@ -395,11 +395,16 @@ def test_a_lint_line_in_ukrainian_takes_its_reason_from_the_catalogue_and_its_ou
                                lint_fix("not run", "the build slot stayed busy"))
         rewrote = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {},
                                   lint_fix("failed", "the lint rewrote app/A.kt"))
+        compile_errors = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {},
+                                         lint_fix("failed", "the lint run hit compile errors"))
     assert text.splitlines()[2:5] == [
         'Лінт виправлення не пройшов: лінт знайшов проблеми. Cleave запушить його лише на "push anyway".',
         "app/A.kt:1:1: x", "app/B.kt:2:1: y"]
     assert marked_texts(text) == []
     assert slot.splitlines()[2] == "Лінт виправлення не запускався: слот збірки так і лишився зайнятим"
+    assert compile_errors.splitlines()[2] == (
+        'Лінт виправлення не пройшов: запуск лінту натрапив на помилки компіляції. Cleave запушить його лише на '
+        '"push anyway".')
     assert marked_texts(rewrote) == ["the lint rewrote app/A.kt"]   # a reason with a field: the model's to translate
 
 

@@ -4,12 +4,15 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import os
+import re
 from pathlib import Path
 
 from orchestrator.reviewer.commands import NO_HOST_GIT_ENV, base_env, run_command, stderr_tail
 
 PATCH_NAME = "fix.patch"  # in the job's copy
 MAX_PATCH_BYTES = 1_000_000
+# A hunk's header in a diff: the new side's first line and its count (1 when left out, 0 for a hunk that only deletes).
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
 class FixError(Exception):
@@ -140,6 +143,20 @@ async def lint_changes(worktree: Path, *, timeout: float = 300.0) -> str:
     """The first tracked path whose content in the worktree differs from the staged fix, "" when none does."""
     changed = await _git(worktree, ["diff", "--name-only", "-z"], timeout)
     return next(filter(None, changed.split("\0")), "")
+
+
+async def changed_lines(worktree: Path, paths: list[str], *, timeout: float = 300.0) -> dict[str, set[int]]:
+    """After capture_fix: by path, the numbers of the lines the staged fix adds or changes in each of `paths`, from
+    the new side of each hunk of its diff against the head without context (none for a path it only deletes from or
+    does not change)."""
+    lines = {}
+    for path in paths:
+        # One diff per path, named literally: a path in a patch's header comes back quoted, and a path with "[" in
+        # it would be a glob.
+        diff = await _git(worktree, ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                                     "--no-renames", "HEAD", "--", f":(literal){path}"], timeout)
+        lines[path] = {n for m in _HUNK.finditer(diff) for n in range(int(m[1]), int(m[1]) + int(m[2] or 1))}
+    return lines
 
 
 def fix_summary(fix: dict) -> tuple[int, int, int]:

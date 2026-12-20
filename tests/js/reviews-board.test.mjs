@@ -506,14 +506,14 @@ test('lintHtml: a failed or not run lint with its reason and every line, escaped
   assert.equal(B.lintHtml(undefined), '');  // a fix stored before lint, or a repo without it
 });
 
-test('lintHtml: passed on the fix\'s files, it counts the findings in other files and shows them, escaped', () => {
+test('lintHtml: passed on the fix\'s changes, it counts the findings elsewhere and shows them, escaped', () => {
   const lines = ['src/test/B.kt:3:1: <Rule> & "quote"', 'src/test/B.kt:4:1: y'];
   const html = B.lintHtml({ result: 'passed', elsewhere: 2, lines });
-  assert.match(html, /Lint passed on the fix's files; 2 findings in other files:/);
+  assert.match(html, /Lint passed on the fix's changes; 2 findings elsewhere:/);
   assert.ok(html.includes('src/test/B.kt:3:1: &lt;Rule&gt; &amp; &quot;quote&quot;\nsrc/test/B.kt:4:1: y'));
   assert.ok(!html.includes('<Rule>'));
   const one = B.lintHtml({ result: 'passed', elsewhere: 1, lines: lines.slice(1) });
-  assert.match(one, /Lint passed on the fix's files; 1 finding in other files:/);
+  assert.match(one, /Lint passed on the fix's changes; 1 finding elsewhere:/);
 });
 
 test('verdictsHtml lists each verdict, escaped', () => {

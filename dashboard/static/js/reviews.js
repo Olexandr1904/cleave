@@ -405,7 +405,7 @@ function fixHtml(detail) {
   const patch = detail.fix_patch == null ? '' : details('patch', false, 'Patch',
     `<pre class="report-content">${esc(detail.fix_patch)}</pre>`, 'review-raw');
   const linted = !fix.lint || fix.lint.result !== 'passed' ? ''
-    : fix.lint.elsewhere ? 'lint passed on its files, ' : 'lint passed, ';
+    : fix.lint.elsewhere ? 'lint passed on its changes, ' : 'lint passed, ';
   const checked = `${linted}not built or tested by Cleave`;
   return section('Fix', fix.files.length, `<div class="reviews-sub">${pushed} · ${checked}</div>
     ${guarded}${lintHtml(fix.lint)}${actionBarHtml('fix', prActions(detail).fix)}

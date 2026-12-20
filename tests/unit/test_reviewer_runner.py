@@ -1782,13 +1782,15 @@ def write_address(paths, plan=ADDRESS_PLAN):
 
 def address_rig(tmp_path, monkeypatch, fix=FIX, clean=None, **kw):
     """The rig (`kw` its own) with the operator's own PR on the board, and require_clean, capture_fix,
-    staged_symlink, exact_worktree and lint_changes faked (FakeClone runs no git); `clean`: the FixError
-    require_clean raises. The fake capture lists the fix's protected paths as the real one matches them;
-    staged_symlink returns `rig.symlink`, exact_worktree `rig.left`, lint_changes `rig.rewrote`; `rig.calls` holds
-    the order of the fix's git steps and the lint command."""
+    staged_symlink, exact_worktree, lint_changes and changed_lines faked (FakeClone runs no git); `clean`: the
+    FixError require_clean raises. The fake capture lists the fix's protected paths as the real one matches them;
+    staged_symlink returns `rig.symlink`, exact_worktree `rig.left`, lint_changes `rig.rewrote`, changed_lines
+    `rig.lines` (by default lines 1-99 of each of the fix's files); `rig.calls` holds the order of the fix's git
+    steps and the lint command."""
     rig = Rig(tmp_path, monkeypatch, **kw)
     rig.store.replace_board(SCOPE, {1712: dataclasses.replace(board_row(actions=("answer_threads",)), roles=["author"])})
     rig.write, rig.captured, rig.calls, rig.left, rig.rewrote, rig.symlink = write_address, [], [], "", "", ""
+    rig.lines = {f["path"]: set(range(1, 100)) for f in fix["files"]} if isinstance(fix, dict) and fix else {}
     async def capture(worktree, patch, protected, **kw):
         rig.captured.append((worktree, patch, protected))
         rig.calls.append("capture")
@@ -1810,6 +1812,10 @@ def address_rig(tmp_path, monkeypatch, fix=FIX, clean=None, **kw):
         assert worktree == rig.paths.worktree
         rig.calls.append("changes")
         return rig.rewrote
+    async def changed_lines(worktree, paths, **kw):
+        assert worktree == rig.paths.worktree and paths == [f["path"] for f in fix["files"]]
+        rig.calls.append("lines")
+        return rig.lines
     real_command = runner_module.run_command
     async def run_command(argv, **kw):
         rig.calls.append("command")
@@ -1820,6 +1826,7 @@ def address_rig(tmp_path, monkeypatch, fix=FIX, clean=None, **kw):
     monkeypatch.setattr(runner_module, "staged_symlink", staged_symlink)
     monkeypatch.setattr(runner_module, "exact_worktree", exact_worktree)
     monkeypatch.setattr(runner_module, "lint_changes", lint_changes)
+    monkeypatch.setattr(runner_module, "changed_lines", changed_lines)
     monkeypatch.setattr(runner_module, "run_command", run_command)
     return rig
 
@@ -2165,19 +2172,23 @@ async def test_lint_failure_without_a_finding_keeps_the_last_lines(tmp_path, mon
     assert run.fix["lint"] == {"result": "failed", "reason": "the lint found problems",
                                "lines": [f"line {n}" for n in range(6, 21)]}
 
-@pytest.mark.parametrize(("line", "paths", "named"), [
-    ("app/src/A.kt:3:1: x", ["app/src/A.kt"], True),
-    ("e: file://app/src/A.kt:3:5 y", ["app/src/A.kt"], True),    # the Kotlin compiler's line
-    ("(A.kt:3)", ["A.kt"], True),
-    ("app/src/BA.kt:3:1", ["app/src/A.kt"], False),
-    ("app/src/BA.kt:3:1", ["A.kt"], False),
-    ("app/src/A.kt.bak:3:1", ["app/src/A.kt"], False),
-    ("see app/src/A.kt here", ["app/src/A.kt"], False),
-    ("app/src/A.kt:x", ["app/src/A.kt"], False),
-    ("app/src/test/B.kt:4:1: y", ["app/src/C.kt", "app/src/test/B.kt"], True),
+@pytest.mark.parametrize(("line", "changed", "named"), [
+    ("app/src/A.kt:3:1: x", {"app/src/A.kt": {3}}, True),
+    ("e: file://app/src/A.kt:3:5 y", {"app/src/A.kt": {3}}, True),    # the Kotlin compiler's line
+    ("(A.kt:3)", {"A.kt": {3}}, True),
+    ("app/src/BA.kt:3:1", {"app/src/A.kt": {3}}, False),
+    ("app/src/BA.kt:3:1", {"A.kt": {3}}, False),
+    ("app/src/A.kt.bak:3:1", {"app/src/A.kt": {3}}, False),
+    ("see app/src/A.kt here", {"app/src/A.kt": {3}}, False),
+    ("app/src/A.kt:x", {"app/src/A.kt": {3}}, False),
+    ("app/src/test/B.kt:4:1: y", {"app/src/C.kt": {4}, "app/src/test/B.kt": {4}}, True),
+    ("app/src/A.kt:30:1: x", {"app/src/A.kt": {3}}, False),     # a line the fix did not change
+    ("app/src/A.kt:4:1: x", {"app/src/A.kt": {3}}, False),
+    ("app/src/A.kt:3:1: x", {"app/src/A.kt": set()}, False),    # the fix only deleted lines there
+    ("app/src/A.kt:30:1: see app/src/A.kt:3", {"app/src/A.kt": {3}}, True),
 ])
-def test_names_a_path(line, paths, named):
-    assert runner_module.names_a_path(line, paths) is named
+def test_names_a_changed_line(line, changed, named):
+    assert runner_module.names_a_changed_line(line, changed) is named
 
 def detekt(*places):
     """A lint command that prints a finding at each of `places` (`path:line`) as detekt does, after the worktree's
@@ -2198,7 +2209,7 @@ async def test_lint_passes_when_findings_are_only_elsewhere(tmp_path, monkeypatc
     assert rig.state(job) == ("done", "")
     assert run.fix["lint"] == {"result": "passed", "elsewhere": 2,
                                "lines": ["app/src/test/B.kt:3:1: msg [Rule]", "app/src/test/B.kt:4:1: msg [Rule]"]}
-    assert rig.calls == ["capture", "symlink", "exact", "command", "changes"]
+    assert rig.calls == ["capture", "symlink", "exact", "command", "lines", "changes"]
 
 async def test_lint_counts_all_findings_elsewhere(tmp_path, monkeypatch):
     rig = lint_rig(tmp_path, monkeypatch, detekt(*(f"app/src/test/B.kt:{n}" for n in range(1, 26))))
@@ -2220,6 +2231,43 @@ async def test_lint_elsewhere_with_a_rewrite_fails(tmp_path, monkeypatch):
     _, run = await run_address(rig)
     assert run.fix["lint"] == {"result": "failed", "reason": "the lint rewrote app/src/test/B.kt",
                                "lines": ["app/src/test/B.kt:3:1: msg [Rule]"]}
+
+async def test_lint_never_counts_a_compiler_warning(tmp_path, monkeypatch):
+    # A deprecation warning in the fix's file, on a line it changed: warnings never fail a gate.
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "w: file://$PWD/app/src/A.kt:3:8 \'Old\' is deprecated."; '
+                   + detekt("app/src/test/B.kt:3"))
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "passed", "elsewhere": 1, "lines": ["app/src/test/B.kt:3:1: msg [Rule]"]}
+
+async def test_lint_counts_a_finding_on_a_line_the_fix_did_not_change_as_elsewhere(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, detekt("app/src/A.kt:50"))
+    rig.lines = {"app/src/A.kt": {3, 4}}
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "passed", "elsewhere": 1, "lines": ["app/src/A.kt:50:1: msg [Rule]"]}
+
+async def test_lint_fails_on_a_finding_on_a_line_the_fix_changed(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, detekt("app/src/A.kt:50", "app/src/A.kt:4"))
+    rig.lines = {"app/src/A.kt": {3, 4}}
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "failed", "reason": "the lint found problems in the fix's files",
+                               "lines": ["app/src/A.kt:4:1: msg [Rule]"]}
+
+async def test_lint_with_findings_elsewhere_that_could_not_run_is_not_run(tmp_path, monkeypatch):
+    # A chained run: an earlier task found problems in another file, a later one ran out of memory.
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "$PWD/app/src/test/B.kt:3:1: too long [MaxLineLength]"; '
+                   'echo "Exception in thread main java.lang.OutOfMemoryError: Java heap space"; exit 1')
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == not_run(
+        "the lint could not run: Exception in thread main java.lang.OutOfMemoryError: Java heap space",
+        ["app/src/test/B.kt:3:1: too long [MaxLineLength]"])
+
+async def test_lint_with_findings_elsewhere_and_a_compile_error_fails(tmp_path, monkeypatch):
+    # The fix renamed a function, and a caller in another file no longer compiles.
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "$PWD/app/src/test/B.kt:3:1: too long [MaxLineLength]"; '
+                   'echo "e: file://$PWD/app/src/Caller.kt:10:5 Unresolved reference: oldName"; exit 1')
+    _, run = await run_address(rig)
+    assert run.fix["lint"] == {"result": "failed", "reason": "the lint run hit compile errors",
+                               "lines": ["e: file://app/src/Caller.kt:10:5 Unresolved reference: oldName"]}
 
 async def test_lint_without_finding_lines_still_fails(tmp_path, monkeypatch):
     rig = lint_rig(tmp_path, monkeypatch, 'echo "BUILD FAILED"; echo "see the log"; exit 1')

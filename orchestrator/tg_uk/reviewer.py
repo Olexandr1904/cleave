@@ -29,8 +29,8 @@ TEXTS: dict[str, str] = {
         "виправлення: {files}, +{added} −{deleted} — тут не зібрано й не протестовано",
     "fix: {files}, +{added} −{deleted} — lint passed, not built or tested here":
         "виправлення: {files}, +{added} −{deleted} — лінт пройдено, тут не зібрано й не протестовано",
-    "fix: {files}, +{added} −{deleted} — lint passed on its files ({findings} elsewhere), not built or tested here":
-        "виправлення: {files}, +{added} −{deleted} — лінт пройдено на його файлах ({findings} в інших файлах), тут не "
+    "fix: {files}, +{added} −{deleted} — lint passed on its changes ({findings} elsewhere), not built or tested here":
+        "виправлення: {files}, +{added} −{deleted} — лінт пройдено на його змінах ({findings} поза ними), тут не "
         "зібрано й не протестовано",
     "no code change": "код не змінено",
     '[{scope}] Self-review findings on your PR #{number} "{title}"':
@@ -41,7 +41,7 @@ TEXTS: dict[str, str] = {
     'Lint failed on the fix: {why}. Cleave pushes it only on "push anyway".':
         'Лінт виправлення не пройшов: {why}. Cleave запушить його лише на "push anyway".',
     "Lint not run on the fix: {why}": "Лінт виправлення не запускався: {why}",
-    "Lint findings in other files:": "Зауваження лінту в інших файлах:",
+    "Lint findings elsewhere:": "Зауваження лінту поза змінами виправлення:",
     "Push + reply all": "Push + відповісти всім",
     "Push": "Push",
     "Diff": "Diff",
@@ -409,6 +409,7 @@ TEXTS: dict[str, str] = {
     # runner.py: why a fix's lint failed or did not run (run.fix["lint"]); those with a field are the model's
     "the lint found problems": "лінт знайшов проблеми",
     "the lint found problems in the fix's files": "лінт знайшов проблеми у файлах виправлення",
+    "the lint run hit compile errors": "запуск лінту натрапив на помилки компіляції",
     "the fix touches protected files": "виправлення зачіпає захищені файли",
     "the PR's base is not a plain branch name": "база PR — не проста назва гілки",
     "the build slot stayed busy": "слот збірки так і лишився зайнятим",

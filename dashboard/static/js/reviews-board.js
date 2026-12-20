@@ -271,13 +271,14 @@ export function verdictsHtml(verdicts) {
 }
 
 // A fix's lint that failed or did not run (run.fix["lint"]), for the panel's Fix block: Cleave's reason, then every
-// line of the output the job kept, as the lint wrote it; one that passed on the fix's files with findings in others:
-// how many, then their lines; '' when it passed with no finding (the Fix block says so) or there was none.
+// line of the output the job kept, as the lint wrote it; one that passed on the fix's changes with findings elsewhere
+// (in other files or on lines it did not change): how many, then their lines; '' when it passed with no finding (the
+// Fix block says so) or there was none.
 export function lintHtml(lint) {
   if (!lint || (lint.result === 'passed' && !lint.elsewhere)) return '';
   const n = lint.elsewhere;
   const head = lint.result === 'passed'
-    ? `Lint passed on the fix's files; ${esc(n)} finding${n === 1 ? '' : 's'} in other files:`
+    ? `Lint passed on the fix's changes; ${esc(n)} finding${n === 1 ? '' : 's'} elsewhere:`
     : `${lint.result === 'failed' ? 'Lint failed' : 'Lint not run'}: ${esc(lint.reason)}`;
   const output = lint.lines.length ? `<pre class="report-content">${esc(lint.lines.join('\n'))}</pre>` : '';
   return `<div class="review-body">${head}</div>${output}`;
