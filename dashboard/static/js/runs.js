@@ -467,7 +467,7 @@ function onClick(view, e) {
     closePanel(view);
     return;
   }
-  if (e.target.closest('a, button, input, textarea, label, form')) return;
+  if (e.target.closest('a, button, input, select, textarea, label, form')) return;
   const row = e.target.closest('[data-run-card]');
   if (row) openRun(view, row);
 }
