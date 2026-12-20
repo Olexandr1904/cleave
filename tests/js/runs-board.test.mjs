@@ -404,6 +404,16 @@ test('a todo result goes stale once its project is read again', () => {
   assert.deepEqual(B.staleTodo(reads, lists), ['todo:beta:BETA-1', 'todo:gone:GONE-1']);
 });
 
+test('a todo press still waiting for its answer is never stale', () => {
+  // Its entry is held by the list known when the answer arrives (asAnswered): dropped now, its answer would stay for good.
+  const lists = [{ project: 'acme', read_at: '2026-12-05T12:00:00Z', cards: [] }];
+  const reads = new Map([
+    ['todo:acme:ACME-1', { project: 'acme', read_at: READ }],
+    ['todo:acme:ACME-2', { project: 'acme', read_at: READ }],
+  ]);
+  assert.deepEqual(B.staleTodo(reads, lists, new Set(['todo:acme:ACME-1'])), ['todo:acme:ACME-2']);
+});
+
 test('an unhidden ticket stays in Hidden with its answer, without Unhide, until the list is read again', () => {
   const hidden = [{ key: 'ACME-2', url: '', summary: 'Two', status: 'Open' }];
   const kept = new Map([['todo:acme:ACME-3', { project: 'acme', read_at: READ, card: { key: 'ACME-3', url: '', summary: 'Three' } }]]);

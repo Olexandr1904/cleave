@@ -579,7 +579,7 @@ export async function renderRuns() {
   available = data !== null;
   cards = data ? data.runs : [];
   todo = (data && data.todo) || [];
-  for (const id of staleTodo(todoReads, todo)) {   // read again since the press: the list says what is true now
+  for (const id of staleTodo(todoReads, todo, running)) {  // read again since the press: the list says what is true now
     results.delete(id);
     todoReads.delete(id);
     hiddenAnswered.delete(id);

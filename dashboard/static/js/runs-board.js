@@ -331,10 +331,11 @@ export function todoWithAnswered(projects, kept) {
 }
 
 // The results of To do cards (`reads`: by card id, {project, read_at of the list it was pressed on}) that a newer read
-// of their project, or its absence, has made stale: the list says what is true now.
-export function staleTodo(reads, lists) {
+// of their project, or its absence, has made stale: the list says what is true now. Not a card whose press still waits
+// for its answer (`pending`: ids): its entry is held by the list known when the answer arrives (asAnswered).
+export function staleTodo(reads, lists, pending = new Set()) {
   const readAt = new Map(lists.map(p => [p.project, p.read_at]));
-  return [...reads].filter(([, r]) => readAt.get(r.project) !== r.read_at).map(([id]) => id);
+  return [...reads].filter(([id, r]) => !pending.has(id) && readAt.get(r.project) !== r.read_at).map(([id]) => id);
 }
 
 // An entry of a To do press ({project, read_at, …}) held by the read_at of its project's list known when the answer
