@@ -186,7 +186,7 @@ which the actions treat as a failed write. Jira's version is `PUT /issue/<key>` 
   status; it answers `the old label stayed; move the ticket by hand`.
 - The claim's reason is neutral (`returning to unsorted by the operator`, `moving to <repo> by the operator`); after
   the writes it names the outcome (`back to unsorted by the operator`, `…; not all done`, `moved to <repo> by the
-  operator`, `move to <repo> failed; back to unsorted`, `move to <repo> not done`). Take again is hidden only for the
+  operator`, `move to <repo> failed; back to unsorted`, `…; not all done`, `move to <repo> not done`). Take again is hidden only for the
   two clean ones.
 - A hidden ticket stays only while the tracker lists it: each successful assigned read forgets the project's hidden
   keys it did not return; a project that loses its Unsorted list keeps its hidden tickets.

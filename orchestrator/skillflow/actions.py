@@ -312,7 +312,8 @@ def _outcome_reason(code: str, values: dict[str, str]) -> str:
     if code == "moved":
         return MOVED_REASON.format(repo=values["repo"])
     if code == "move_fell_back":
-        return f"move to {values['repo']} failed; back to unsorted"
+        # As unsort's: a write that failed may be a label's, so the ticket is not said to be back in Unsorted.
+        return f"move to {values['repo']} failed; " + ("not all done" if values["problems"] else "back to unsorted")
     return f"move to {values['repo']} not done"
 
 

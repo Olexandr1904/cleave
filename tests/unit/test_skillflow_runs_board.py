@@ -200,6 +200,7 @@ def test_no_take_again_for_a_ticket_sent_back_to_unsorted_or_moved(board, store,
 @pytest.mark.parametrize("reason", [
     "returning to unsorted by the operator", "moving to parent by the operator",   # a take cut while it wrote
     "back to unsorted by the operator; not all done", "move to parent failed; back to unsorted",
+    "move to parent failed; not all done",
     "move to parent not done",
 ])
 def test_take_again_after_an_unsort_or_move_that_did_not_end_clean(board, store, reason):

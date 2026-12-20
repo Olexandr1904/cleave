@@ -502,6 +502,9 @@ async def test_move_says_how_it_ended(actions, store, moves, result, code, value
     ("move", MoveResult(True, ("new run not read back: RuntimeError",), "", False, ""),
      "moved to parent by the operator"),
     ("move", MoveResult(False, (), "To Do", True, "paused"), "move to parent failed; back to unsorted"),
+    # A write of the fall back failed: it may be a label's, so the ticket is not said to be back in Unsorted.
+    ("move", MoveResult(False, ("label not removed: RuntimeError",), "", True, "paused"),
+     "move to parent failed; not all done"),
     ("move", MoveResult(False, (), "", False, "the old label stayed; move the ticket by hand"),
      "move to parent not done"),
 ])
