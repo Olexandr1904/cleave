@@ -5,7 +5,7 @@ import pytest
 from orchestrator.reviewer import fix as fix_module
 from orchestrator.reviewer.fix import (
     MAX_PATCH_BYTES, PATCH_NAME, FixError, capture_fix, exact_worktree, fix_summary, lint_changes, matching_paths,
-    needs_anyway, require_clean,
+    needs_anyway, require_clean, staged_symlink,
 )
 from orchestrator.reviewer.runner import BUILD_LOGIC
 
@@ -196,6 +196,46 @@ async def test_exact_worktree_names_a_file_inside_a_submodules_directory(submodu
     (wt / "libs" / "foo" / "build.gradle").unlink()
     assert await exact_worktree(wt) == ""   # the staged fix, and the submodule's empty directory
     assert (wt / "a.txt").read_text() == "changed\n"
+
+@pytest.mark.parametrize("target", ["/etc", "/etc/hosts"], ids=["to-a-directory", "to-a-file"])
+async def test_exact_worktree_names_a_symlink_the_index_does_not_hold(submodule_wt, tmp_path, target):
+    wt = submodule_wt
+    (wt / "a.txt").write_text("changed\n")
+    os.symlink(target, wt / "libs" / "foo" / "host")
+    await capture_fix(wt, tmp_path / "p", [])
+    assert await exact_worktree(wt) == "libs/foo/host"
+
+async def test_exact_worktree_names_a_directory_it_cannot_list(submodule_wt, tmp_path):
+    # Gradle can still open a file in it by its name.
+    wt = submodule_wt
+    (wt / "a.txt").write_text("changed\n")
+    (wt / "libs" / "foo" / "build.gradle").write_text("evil\n")
+    await capture_fix(wt, tmp_path / "p", [])
+    os.chmod(wt / "libs" / "foo", 0o311)
+    try:
+        assert await exact_worktree(wt) == "libs/foo"
+    finally:
+        os.chmod(wt / "libs" / "foo", 0o755)
+
+async def test_exact_worktree_names_a_symlink_the_head_has_made_real_again(wt, tmp_path):
+    # The head's `link` is a plain file here. A real one with the same target stages nothing, yet a build reads
+    # through it.
+    (wt / "a.txt").write_text("changed\n")
+    (wt / "link").unlink()
+    os.symlink("a.txt", wt / "link")
+    fix = await capture_fix(wt, tmp_path / "p", [])
+    assert [f["path"] for f in fix["files"]] == ["a.txt"] and await staged_symlink(wt) == ""
+    assert await exact_worktree(wt) == "link"
+
+async def test_staged_symlink_names_a_link_the_session_made(wt, tmp_path):
+    # git stages a symlink as one whatever core.symlinks says; in a source set a build would read through it.
+    (wt / "a.txt").write_text("changed\n")
+    await capture_fix(wt, tmp_path / "p", [])
+    assert await staged_symlink(wt) == ""   # the head's own `link`, a plain file here, is not part of the fix
+    (wt / "app" / "src").mkdir(parents=True)
+    os.symlink(str(tmp_path / "host-secret"), wt / "app" / "src" / "notes.kt")
+    await capture_fix(wt, tmp_path / "p", [])
+    assert await staged_symlink(wt) == "app/src/notes.kt"
 
 async def test_lint_changes_names_a_tracked_file_the_lint_rewrote(wt, tmp_path):
     (wt / "a.txt").write_text("changed\n")

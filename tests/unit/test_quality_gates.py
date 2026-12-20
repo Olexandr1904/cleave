@@ -165,5 +165,12 @@ def test_gate_findings_strip_the_prefix():
     assert gate_findings("/w/app/A.kt:3:1: x\n", strip_prefix="/w/") == ["app/A.kt:3:1: x"]
 
 
+def test_gate_findings_leave_out_stack_frames():
+    # A frame names a place in the code of a tool that crashed, not a finding in the code it checked.
+    output = ("java.lang.OutOfMemoryError: Java heap space\n\tat java.util.Arrays.copyOf(Arrays.java:3236)\n"
+              "    at acme.Rule.visit(Rule.kt:12)\napp/A.kt:3:1: x\n")
+    assert gate_findings(output) == ["app/A.kt:3:1: x"]
+
+
 def test_gate_findings_without_a_finding():
     assert gate_findings("BUILD FAILED\nsee the log\n") == []

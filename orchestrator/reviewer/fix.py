@@ -101,10 +101,10 @@ async def exact_worktree(worktree: Path, *, timeout: float = 300.0) -> str:
 
 
 def _untracked_entry(worktree: Path, tracked: set[str]) -> str:
-    """The first file or symlink below the worktree whose path is not in `tracked`, or the first directory that
-    cannot be listed; "" when there is none. Asked of the file system, not of git: git lists nothing below a
-    submodule's path, so a file there is neither staged, cleaned nor reported, and a build that includes the module
-    would run it. The root's `.git` pointer is skipped; a symlink is never followed."""
+    """The first symlink below the worktree, file whose path is not in `tracked`, or directory that cannot be
+    listed; "" when there is none. Asked of the file system, not of git: git lists nothing below a submodule's path,
+    so a file there is neither staged, cleaned nor reported, and a build that includes the module would run it. The
+    root's `.git` pointer is skipped; a symlink is never followed."""
     def unlisted(error: OSError) -> None:
         raise error
     try:
@@ -117,11 +117,23 @@ def _untracked_entry(worktree: Path, tracked: set[str]) -> str:
             # os.walk lists a symlink to a directory with the directories, and does not go into it.
             links = [name for name in dirs if os.path.islink(os.path.join(root, name))]
             for name in sorted([*files, *links]):
-                if (path := os.path.normpath(os.path.join(here, name))) not in tracked:
+                path = os.path.normpath(os.path.join(here, name))
+                # Prepare checks the head's symlinks out as plain files: a symlink here is the session's, even at a
+                # path the index holds, and a build would read through it.
+                if path not in tracked or os.path.islink(os.path.join(root, name)):
                     return path
     except OSError as e:
         return os.path.relpath(e.filename, worktree)
     return ""
+
+
+async def staged_symlink(worktree: Path, *, timeout: float = 300.0) -> str:
+    """After capture_fix: the first path the fix stages as a symlink, "" when it stages none. git stages a symlink
+    the session made as one, core.symlinks=false or not."""
+    raw = await _git(worktree, ["diff", "--cached", "--raw", "-z", "--no-renames", "HEAD"], timeout)
+    fields = raw.split("\0")
+    # Each change: ":<old mode> <new mode> <old id> <new id> <status>", then its path.
+    return next((path for meta, path in zip(fields[::2], fields[1::2]) if meta.split(" ")[1:2] == ["120000"]), "")
 
 
 async def lint_changes(worktree: Path, *, timeout: float = 300.0) -> str:

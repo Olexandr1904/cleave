@@ -33,6 +33,8 @@ _COULD_NOT_RUN = re.compile(
 
 # A place in the code, as linters and compilers print it: path/File.ext:line or :line:column.
 _FINDING = re.compile(r"\S+\.\w+:\d+(?::\d+)?")
+# A Java or Kotlin stack frame names a place too, in the code of a tool that crashed: `at acme.Rule.visit(A.kt:12)`.
+_STACK_FRAME = re.compile(r"^\s*at\s")
 
 
 @dataclass
@@ -120,11 +122,11 @@ def run_gates(
 
 
 def gate_findings(output: str, *, strip_prefix: str = "", limit: int = 20, width: int = 300) -> list[str]:
-    """The first `limit` lines of a gate's output that name a file and line, stripped, `strip_prefix` taken out
-    wherever a line holds it, each cut to `width` characters with "…" after a cut."""
+    """The first `limit` lines of a gate's output that name a file and line, stack frames left out, stripped,
+    `strip_prefix` taken out wherever a line holds it, each cut to `width` characters with "…" after a cut."""
     found = []
     for line in output.splitlines():
-        if not _FINDING.search(line):
+        if not _FINDING.search(line) or _STACK_FRAME.match(line):
             continue
         line = (line.replace(strip_prefix, "") if strip_prefix else line).strip()
         found.append(line if len(line) <= width else line[:width] + "…")

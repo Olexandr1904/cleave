@@ -30,6 +30,7 @@ from orchestrator.reviewer.fix import (
     lint_changes,
     matching_paths,
     require_clean,
+    staged_symlink,
 )
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX
 from orchestrator.reviewer.lines import (
@@ -768,6 +769,8 @@ class JobRunner:
         inside = set(matching_paths(changed, ctx.cfg.process.lint_paths))
         if outside := next((path for path in changed if path not in inside), ""):
             return _lint_not_run(f"the fix touches files outside reviewer.process.lint_paths: {outside}")
+        if link := await staged_symlink(paths.worktree):   # the lint would read what it points at, and print it
+            return _lint_not_run(f"the fix stages a symlink: {link}")
         if not_plain(base):  # it goes into a shell command
             return _lint_not_run(_LINT_BASE)
         try:
