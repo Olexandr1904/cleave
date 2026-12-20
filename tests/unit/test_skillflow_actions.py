@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -56,6 +57,16 @@ class FakeMoves:
         self.known = True
         self.result: MoveResult | Exception | None = None
         self.calls: list[tuple] = []
+        self.holds: list[tuple[str, str]] = []   # the holds in place now
+        self.held: list[list] = []               # the holds in place at each unsort or move
+
+    @contextmanager
+    def hold(self, run):
+        self.holds.append((run.scope.partition("/")[0], run.ticket_id))
+        try:
+            yield
+        finally:
+            self.holds.pop()
 
     def targets(self, run):
         return list(self.target_list)
@@ -65,12 +76,14 @@ class FakeMoves:
 
     async def unsort(self, run):
         self.calls.append(("unsort", run.id, run.state))
+        self.held.append(list(self.holds))
         if isinstance(self.result, Exception):
             raise self.result
         return self.result or MoveResult(False, (), "To Do", False, "")
 
     async def move(self, run, repo_id, text):
         self.calls.append(("move", run.id, run.state, repo_id, text))
+        self.held.append(list(self.holds))
         if isinstance(self.result, Exception):
             raise self.result
         return self.result or MoveResult(True, (), "", False, "")
@@ -525,6 +538,16 @@ async def test_the_dropped_runs_reason_says_how_the_move_ended(actions, store, m
     got = store.run(run.id)
     assert (got.state, got.reason) == ("dropped", reason)
     assert out.run.reason == reason and chat.settled == [(run.id, ENGLISH)]
+
+
+@pytest.mark.parametrize("what", ["unsort", "move"])
+@pytest.mark.parametrize("result", [None, RuntimeError("boom")])
+async def test_the_ticket_is_held_from_the_claim_until_the_writes_end(actions, store, moves, what, result):
+    """A take of the ticket meanwhile would be undone by the writes; the hold is left even when they raise."""
+    moves.result = result
+    run = waiting_run(store, state="stopped")
+    out = await actions.act(run.id, what, target="parent")
+    assert out.done and moves.held == [[("acme", "ACME-1")]] and moves.holds == []
 
 
 async def test_unsort_says_what_was_not_done(actions, store, moves):

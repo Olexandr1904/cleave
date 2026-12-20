@@ -191,3 +191,7 @@ which the actions treat as a failed write. Jira's version is `PUT /issue/<key>` 
   two clean ones.
 - A hidden ticket stays only while the tracker lists it: each successful assigned read forgets the project's hidden
   keys it did not return; a project that loses its Unsorted list keeps its hidden tickets.
+- Move's take is bound to the chosen repo (`ManualTake.take_placed`), in a labelled organization too: it reads no
+  label, so a third repo label on the ticket does not route it elsewhere.
+- From the claim until the writes end the ticket is held in the intake (`SkillIntake.hold`): every other take of it
+  is refused (`being moved back or to another repo`); Move's own take passes (`held_ok`).

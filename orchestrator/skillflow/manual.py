@@ -78,7 +78,7 @@ class ManualTake:
 
     async def take_into(self, key: str, project_id: str, repo_id: str, *, carry: dict | None = None,
                         handoff: str = "") -> dict[str, list[str]]:
-        """The ticket taken into the repo named, for a label-free project (To do's Take, Take again, Move): no label is
+        """The ticket taken into the repo named, for a label-free project (To do's Take, Take again): no label is
         read or written. Answers as a call does."""
         project = self._projects.get(project_id)
         name = (project.config.project.name if project else "") or project_id
@@ -102,6 +102,27 @@ class ManualTake:
                 reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker, carry=carry,
                                           handoff=handoff)
         return {"valid": [], "invalid": [f"{key}: {reason}"]} if reason else {"valid": [key], "invalid": []}
+
+    async def take_placed(self, key: str, project_id: str, repo_id: str, *, carry: dict | None = None,
+                          handoff: str = "", held_ok: bool = False) -> dict[str, list[str]]:
+        """Move's take: the ticket taken into the repo named, in a labelled project as in a label-free one; no label
+        is read, so another repo label the ticket carries does not route it elsewhere. Under the pauses and the
+        intake's rules, as a call's take; `held_ok`: the intake's hold (Move's own) does not refuse it. Answers as a
+        call does."""
+        project = self._projects.get(project_id)
+        tracker = self._trackers.get(project_id)
+        if project is None or repo_id not in project.repos:
+            return {"valid": [], "invalid": [f"{key}: {scope_of(project_id, repo_id)} is not known to this daemon"]}
+        ticket = None if tracker is None else await _ticket(tracker, key)
+        if ticket is None:
+            return {"valid": [], "invalid": [f"{key}: not found"]}
+        reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker, carry=carry,
+                                  handoff=handoff, held_ok=held_ok)
+        return {"valid": [], "invalid": [f"{ticket.id}: {reason}"]} if reason else {"valid": [ticket.id], "invalid": []}
+
+    def hold(self, project_id: str, key: str):
+        """The intake's hold of the ticket (SkillIntake.hold)."""
+        return self._intake.hold(project_id, key)
 
     async def _find(self, key: str) -> tuple[TicketData, TrackerInterface, str] | None:
         """The ticket from the first tracker that returns it, that tracker, and its project."""
@@ -161,7 +182,8 @@ class ManualTake:
         return None
 
     async def _take(self, ticket: TicketData, project_id: str, repo_id: str, repo_cfg: RepoConfig,
-                    tracker: TrackerInterface, *, carry: dict | None = None, handoff: str = "") -> str:
+                    tracker: TrackerInterface, *, carry: dict | None = None, handoff: str = "",
+                    held_ok: bool = False) -> str:
         """Why no run was made; "" when one was. The pauses refuse in the staged path's own words."""
         if not self._is_running(project_id, repo_id):
             if self._paused_globally():
@@ -170,7 +192,7 @@ class ManualTake:
         scope = scope_of(project_id, repo_id)
         try:
             taken = await self._intake.take(ticket, project_id, repo_id, repo_cfg, tracker, explicit=True,
-                                            carry=carry, handoff=handoff)
+                                            carry=carry, handoff=handoff, held_ok=held_ok)
         except Exception as e:
             # Its class only: the text may carry a path or the tracker's words, and the answer goes to the chat.
             logger.warning("Skill run not taken for %s (%s): %s", ticket.id, scope, _where(e))

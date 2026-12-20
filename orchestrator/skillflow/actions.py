@@ -169,7 +169,10 @@ class SkillActions:
                                                                                 {"state": current.state})
         try:
             if what in ("unsort", "move"):
-                code, values = await self._moved(run, what, target)
+                # Held from the claim, with no await between: the run is dropped now, and a take of the ticket before
+                # the writes end would be undone by them. Move's own take passes the hold.
+                with self._moves.hold(run):
+                    code, values = await self._moved(run, what, target)
                 # The claim's reason named no outcome: the run's now says how the ticket's writes ended.
                 taken = self._store.claim(run.id, ("dropped",), self._now().isoformat(), "dropped",
                                           reason=_outcome_reason(code, values)) or taken

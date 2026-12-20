@@ -52,10 +52,13 @@ class FakeIntake:
         self.calls: list[tuple] = []
         self.carried: list[tuple] = []   # (carry, handoff) of every take
         self.failing: dict[str, Exception] = {}
+        self.held_ok: list[bool] = []
 
-    async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit, carry=None, handoff=""):
+    async def take(self, ticket, project_id, repo_id, repo_cfg, tracker, *, explicit, carry=None, handoff="",
+                   held_ok=False):
         self.calls.append((ticket.id, project_id, repo_id, repo_cfg, tracker, explicit))
         self.carried.append((carry, handoff))
+        self.held_ok.append(held_ok)
         if ticket.id in self.failing:
             raise self.failing[ticket.id]
         scope = scope_of(project_id, repo_id)
@@ -132,13 +135,16 @@ def rig(tmp_path):
     async def take_into(key, project_id, repo_id, **kwargs):
         return await manual().take_into(key, project_id, repo_id, **kwargs)
 
+    async def take_placed(key, project_id, repo_id, **kwargs):
+        return await manual().take_placed(key, project_id, repo_id, **kwargs)
+
     def run(scope, ticket_id, state, at=NOW):
         stored = r.store.add_run(scope, ticket_id, at, skill="fix-this")
         stored.state = state
         r.store.save(stored, at)
         return stored
 
-    r.take, r.take_into, r.run = take, take_into, run
+    r.take, r.take_into, r.take_placed, r.run = take, take_into, take_placed, run
     return r
 
 
@@ -409,4 +415,45 @@ async def test_take_into_refuses_a_ticket_jira_answers_under_another_projects_ke
     """A ticket moved to another Jira project still answers to its old key."""
     rig.initech_tracker.tickets["SHOP-9"] = shop("MOVED-3")
     assert await rig.take_into("SHOP-9", "initech", "pos") == {"valid": [], "invalid": ["MOVED-3: not a ticket of Initech"]}
+    assert rig.intake.calls == []
+
+
+# --- take_placed: Move's take, into the repo chosen ---
+
+async def test_take_placed_takes_into_the_chosen_repo_whatever_the_labels(rig):
+    """A ticket that also carries another repo's label, which the label routing would pick first."""
+    rig.tracker.tickets["ACME-7"] = TicketData(id="ACME-7", url="https://acme.example/browse/ACME-7", summary="",
+                                               description="", labels=["ai-pipeline", "repo-web", "repo-app"])
+    assert await rig.take(["ACME-7"]) == {"valid": [], "invalid": ["ACME-7: no skill runner serves acme/web"]}
+    rig.intake.calls.clear()
+    answer = await rig.take_placed("ACME-7", "acme", "app", carry={"status": "Open"}, handoff="# Handoff",
+                                   held_ok=True)
+    assert answer == {"valid": ["ACME-7"], "invalid": []}
+    assert taken(rig) == [("ACME-7", "acme", "app")] and rig.intake.calls[0][5] is True
+    assert rig.intake.carried[-1] == ({"status": "Open"}, "# Handoff") and rig.intake.held_ok[-1] is True
+
+
+async def test_take_placed_takes_a_label_free_ticket(rig):
+    assert await rig.take_placed("SHOP-1", "initech", "kds") == {"valid": ["SHOP-1"], "invalid": []}
+    assert taken(rig) == [("SHOP-1", "initech", "kds")] and rig.intake.held_ok == [False]
+
+
+@pytest.mark.parametrize("globally", [True, False])
+async def test_take_placed_keeps_the_pause_refusals(rig, globally):
+    if globally:
+        rig.globally = True
+        reason = 'tickets are paused globally — send "tickets start"'
+    else:
+        rig.paused.add("acme/app")
+        reason = 'tickets are paused for acme/app — send "tickets start acme/app"'
+    assert await rig.take_placed("ACME-1", "acme", "app") == {"valid": [], "invalid": [f"ACME-1: {reason}"]}
+    assert rig.intake.calls == []
+
+
+async def test_take_placed_refuses_an_unknown_repo_and_answers_an_unknown_key(rig):
+    assert await rig.take_placed("ACME-1", "acme", "gone") == {
+        "valid": [], "invalid": ["ACME-1: acme/gone is not known to this daemon"]}
+    assert await rig.take_placed("ACME-1", "ghost", "app") == {
+        "valid": [], "invalid": ["ACME-1: ghost/app is not known to this daemon"]}
+    assert await rig.take_placed("ACME-9", "acme", "app") == {"valid": [], "invalid": ["ACME-9: not found"]}
     assert rig.intake.calls == []

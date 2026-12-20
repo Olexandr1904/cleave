@@ -59,6 +59,12 @@ class TicketMoves:
         return (project is not None and repo_id in project.repos and project.config.tracker.provider == "jira"
                 and self._tracker_for(project_id) is not None)
 
+    def hold(self, run: SkillRun):
+        """The run's ticket refused by every take but Move's own while the block runs (SkillIntake.hold): the caller
+        holds it from its claim until unsort's or move's writes end. Under the run's project: a co-reader's take is
+        refused by the intake only while a run has not ended."""
+        return self._take.hold(run.scope.partition("/")[0], run.ticket_id)
+
     async def unsort(self, run: SkillRun) -> MoveResult:
         project_id, _, repo_id = run.scope.partition("/")
         problems: list[str] = []
@@ -76,8 +82,8 @@ class TicketMoves:
         old_label, new_label = self._label(project_id, old_repo), self._label(project_id, repo_id)
         problems: list[str] = []
         free = is_label_free(project)
-        # The take of a labelled ticket routes by its first repo label: with the old one still on, or the new one
-        # missing, it would go back to the old repo, or nowhere.
+        # Every later take of a labelled ticket (the label scan's, Take again's) routes by its first repo label: with
+        # the old one still on, or the new one missing, it would go back to the old repo, or nowhere.
         removed = added = True
         if not free and tracker is None:
             problems.append("no tracker")
@@ -99,8 +105,10 @@ class TicketMoves:
             carry = {"status": run.facts["status"]} if "status" in run.facts else None
             handoff = _handoff(run, old_repo, text)
             try:
-                answer = await (self._take.take_into(run.ticket_id, project_id, repo_id, carry=carry, handoff=handoff)
-                                if free else self._take([run.ticket_id], carry=carry, handoff=handoff))
+                # Into the repo chosen, never by the labels: a third repo label would route the ticket elsewhere. Past
+                # the hold SkillActions keeps on the ticket meanwhile.
+                answer = await self._take.take_placed(run.ticket_id, project_id, repo_id, carry=carry,
+                                                      handoff=handoff, held_ok=True)
             except Exception as e:
                 logger.warning("Move of %s to %s failed: %s", run.ticket_id, repo_id, _said(e))
                 answer = {"valid": [], "invalid": [_said(e)]}
@@ -109,8 +117,8 @@ class TicketMoves:
                 reason = answer["invalid"][0] if answer["invalid"] else "no answer"
                 reason = reason.removeprefix(f"{run.ticket_id}: ")
             else:
-                # Only a run the take made: a valid answer of a take routed elsewhere leaves the target's runs as
-                # they were.
+                # Only a run the take made: a valid answer that left the target's runs as they were is not a move
+                # into it.
                 try:
                     made = any(each.id not in before
                                for each in self._store.runs_for_ticket(scope, run.ticket_id))
