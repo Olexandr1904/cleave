@@ -128,6 +128,15 @@ async def test_moves_own_take_passes_the_hold(standalone_rig):
         assert (await rig.take(explicit=True, held_ok=True)).run is not None
 
 
+async def test_a_hold_in_an_organization_on_the_same_jira_project_refuses_the_take(standalone_rig):
+    """beta's unsort or move writes to the ticket acme would take."""
+    rig = standalone_rig
+    _beta_reads_it_too(rig)
+    with rig.intake.hold("beta", "ACME-1"):
+        assert await rig.take(explicit=True) == Taken(None, "being moved back or to another repo")
+        assert (await rig.take(explicit=True, held_ok=True)).run is not None
+
+
 async def test_a_hold_is_of_its_project_and_key(standalone_rig):
     rig = standalone_rig
     with rig.intake.hold("beta", "ACME-1"), rig.intake.hold("acme", "ACME-2"):

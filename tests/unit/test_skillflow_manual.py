@@ -457,3 +457,12 @@ async def test_take_placed_refuses_an_unknown_repo_and_answers_an_unknown_key(ri
         "valid": [], "invalid": ["ACME-1: ghost/app is not known to this daemon"]}
     assert await rig.take_placed("ACME-9", "acme", "app") == {"valid": [], "invalid": ["ACME-9: not found"]}
     assert rig.intake.calls == []
+
+
+async def test_take_placed_refuses_a_ticket_jira_answers_under_another_key(rig):
+    """A moved ticket: Jira answers it under its new key, which is not the run's ticket."""
+    rig.tracker.tickets["ACME-8"] = TicketData(id="MOVED-3", url="https://acme.example/browse/MOVED-3", summary="",
+                                               description="", labels=["ai-pipeline", "repo-app"])
+    assert await rig.take_placed("ACME-8", "acme", "app") == {"valid": [], "invalid": ["MOVED-3: not a ticket of acme"]}
+    assert rig.intake.calls == []
+    assert await rig.take_placed("acme-1", "acme", "app") == {"valid": ["ACME-1"], "invalid": []}   # any case

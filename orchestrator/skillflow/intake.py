@@ -85,7 +85,9 @@ class SkillIntake:
         repo_ids = list(dict.fromkeys([repo_id, *self._project_repos(project_id)]))
         scopes = [scope_of(project_id, other) for other in repo_ids]
         async with self._lock:
-            if not held_ok and (project_id, ticket.id) in self._held:
+            # Held in its project, or in one on the same Jira project, whose writes would undo this take as well.
+            holders = [project_id, *(other for other, _ in self._co_readers(project_id))]
+            if not held_ok and any((each, ticket.id) in self._held for each in holders):
                 return Taken(None, "being moved back or to another repo")
             if not self._serves(scope):
                 return Taken(None, f"no skill runner serves {scope}")

@@ -116,8 +116,12 @@ class ManualTake:
         ticket = None if tracker is None else await _ticket(tracker, key)
         if ticket is None:
             return {"valid": [], "invalid": [f"{key}: not found"]}
-        reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker, carry=carry,
-                                  handoff=handoff, held_ok=held_ok)
+        if ticket.id.upper() != key.upper():
+            # Jira answered a moved ticket under its new key, as take_into refuses it.
+            reason = f"not a ticket of {project.config.project.name or project_id}"
+        else:
+            reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker, carry=carry,
+                                      handoff=handoff, held_ok=held_ok)
         return {"valid": [], "invalid": [f"{ticket.id}: {reason}"]} if reason else {"valid": [ticket.id], "invalid": []}
 
     def hold(self, project_id: str, key: str):
