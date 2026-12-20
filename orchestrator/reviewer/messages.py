@@ -106,12 +106,17 @@ def recheck_message(
 
 
 def _change(fix: dict) -> str:
-    """A fix job's patch in a few words: its size and whether its lint passed, or that the session changed no
-    code."""
+    """A fix job's patch in a few words: its size and whether its lint passed (on its files, with how many findings
+    are in others), or that the session changed no code."""
     if not fix:
         return tr("no code change")
     files, added, deleted = fix_summary(fix)
-    if fix.get("lint", {}).get("result") == "passed":
+    lint = fix.get("lint", {})
+    if lint.get("result") == "passed" and lint.get("elsewhere"):
+        return tr("fix: {files}, +{added} −{deleted} — lint passed on its files ({findings} elsewhere), not built or "
+                  "tested here", files=count(files, "file"), added=added, deleted=deleted,
+                  findings=count(lint["elsewhere"], "finding"))
+    if lint.get("result") == "passed":
         return tr("fix: {files}, +{added} −{deleted} — lint passed, not built or tested here",
                   files=count(files, "file"), added=added, deleted=deleted)
     return tr("fix: {files}, +{added} −{deleted} — not built or tested here", files=count(files, "file"),
@@ -126,10 +131,13 @@ def _protected_line(fix: dict) -> list[str]:
 
 
 def _lint_line(fix: dict) -> list[str]:
-    """A lint that failed or did not run: why (Cleave's reason), then the first _LINT_LINES lines of its output as
-    the lint wrote them, never translated. No line when it passed or there was none."""
+    """A lint that failed or did not run: why (Cleave's reason); one that passed on the fix's files with findings in
+    others: that it found some there. Then the first _LINT_LINES lines of its output as the lint wrote them, never
+    translated. No line when it passed with no finding or there was none."""
     lint = fix.get("lint", {})
-    if lint.get("result") == "failed":
+    if lint.get("result") == "passed" and lint.get("elsewhere"):
+        line = tr("Lint findings in other files:")
+    elif lint.get("result") == "failed":
         line = tr('Lint failed on the fix: {why}. Cleave pushes it only on "push anyway".',
                   why=detail(_cut(lint["reason"])))
     elif lint.get("result") == "not run":

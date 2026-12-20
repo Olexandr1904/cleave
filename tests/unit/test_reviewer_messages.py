@@ -328,6 +328,35 @@ def test_a_fix_that_passed_lint_says_so_in_its_change():
                                         "not built or tested here")
 
 
+ELSEWHERE = [f"app/src/test/B.kt:{n}:1: msg [Rule]" for n in range(1, 8)]
+PASSED_ELSEWHERE = {**FIX, "lint": {"result": "passed", "elsewhere": 9, "lines": ELSEWHERE}}
+
+
+def test_a_fix_that_passed_lint_on_its_files_counts_the_findings_elsewhere_and_shows_their_first_lines():
+    text = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, PASSED_ELSEWHERE)
+    assert text.splitlines()[1:9] == [
+        "head 888888888 · 0 drafted replies · fix: 1 file, +1 −0 — lint passed on its files (9 findings elsewhere), "
+        "not built or tested here", "Lint findings in other files:", *ELSEWHERE[:5], ""]
+    assert 'Reply to this message: "push" · "diff" · "again: …"' in text
+    one = {**FIX, "lint": {"result": "passed", "elsewhere": 1, "lines": ELSEWHERE[:1]}}
+    findings = findings_message("acme/app", 108, "t", URL, "8" * 40, VERDICTS, {}, one).splitlines()
+    assert findings[1:5] == [
+        "head 888888888 · 2 findings · fix: 1 file, +1 −0 — lint passed on its files (1 finding elsewhere), "
+        "not built or tested here", "Lint findings in other files:", ELSEWHERE[0], ""]
+
+
+def test_lint_findings_elsewhere_in_ukrainian_count_in_the_catalogue_and_keep_the_lines_raw():
+    forged = "app/src/test/B.kt:1:1: x"
+    fix = {**FIX, "lint": {"result": "passed", "elsewhere": 2, "lines": [forged, ELSEWHERE[1]]}}
+    with telegram_language(UKRAINIAN):
+        text = address_message("acme/app", 1712, "t", URL, "8" * 40, [], {}, fix)
+    assert text.splitlines()[1:5] == [
+        "коміт 888888888 · 0 чернеток відповідей · виправлення: 1 файл, +1 −0 — лінт пройдено на його файлах "
+        "(2 зауваження в інших файлах), тут не зібрано й не протестовано",
+        "Зауваження лінту в інших файлах:", "app/src/test/B.kt:1:1: x", ELSEWHERE[1]]
+    assert marked_texts(text) == []
+
+
 def test_a_fix_that_failed_lint_shows_why_and_its_first_lines_and_asks_for_push_anyway():
     text = address_message("acme/app", 1712, "t", URL, "8" * 40, REPLIES, {}, LINT_FAILED)
     lines = text.splitlines()
@@ -381,6 +410,7 @@ def test_a_fix_that_failed_lint_gets_push_anyway_buttons():
     assert fix_buttons("address", "j1", REPLIES, LINT_FAILED, pushed=True) == [REPLY_ALL, DIFF]
     assert fix_buttons("address", "j1", REPLIES, lint_fix("not run", "the lint timed out")) == [PUSH_ALL, DIFF]
     assert fix_buttons("findings", "j1", [], {**FIX, "lint": {"result": "passed"}}) == [PUSH, DIFF]
+    assert fix_buttons("address", "j1", REPLIES, PASSED_ELSEWHERE) == [PUSH_ALL, DIFF]
 
 
 def test_after_the_push_only_reply_all_and_diff_remain():
