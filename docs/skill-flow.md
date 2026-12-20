@@ -592,7 +592,7 @@ Two more ways to end a run that has gone to the wrong place: a ticket of another
    - a `no_change` run: `Cleave: <repo> has nothing to change for this ticket (<outcome>). The ticket is back in its earlier status.`, with no parentheses when the run has no outcome;
    - any other state: `Cleave stopped work on this ticket in <repo>. The ticket is back in its earlier status.`
 
-   When the status was not written back (its write failed, or no status was recorded) the last sentence is `The ticket's status was not changed.` The skill's status line, when the run has one, follows after a blank line. `<repo>` is the repo's id.
+   When no status was recorded the last sentence is `The ticket's status was not changed.`; when its write failed (it may have moved the ticket part of the way) it is `The ticket's earlier status could not be restored.` The skill's status line, when the run has one, follows after a blank line. `<repo>` is the repo's id.
 
 Every write is best effort and none is tried again, as with the PR writes: the run stays `dropped` whatever they do. A write that fails is named after the answer, which then no longer says the ticket is back: `Not all of it is done. Not done: label not removed: HTTPStatusError 403; status not restored: HTTPStatusError 400.`, and in the line of the run's Telegram message, so you can finish the ticket by hand. The failures are `label not removed`, `comment not posted`, `status not restored` and `no tracker` (the organization has none). When the writes are done the run's reason says how they ended: `back to unsorted by the operator`, or `back to unsorted by the operator; not all done` when one failed (a press cut short leaves the claim's reason).
 

@@ -189,11 +189,14 @@ async def test_unsort_without_status_fact_skips_transition(rig):
         assert comments(rig)[0].endswith("The ticket's status was not changed.")
 
 
-async def test_unsort_comment_says_the_status_was_not_changed_when_its_transition_failed(rig):
+async def test_unsort_comment_says_the_status_was_not_restored_when_its_transition_failed(rig):
+    """The transition may have moved the ticket part of the way (transition_via) before it raised: its status is not
+    said to be unchanged."""
     rig.add("acme", repo("app"))
     rig.tracker.errors["transition_ticket"] = RuntimeError("down")
     result = await rig.moves().unsort(rig.run(state="stopped", facts={"status": "Open"}))
-    assert comments(rig) == ["Cleave stopped work on this ticket in app. The ticket's status was not changed."]
+    assert comments(rig) == ["Cleave stopped work on this ticket in app. "
+                             "The ticket's earlier status could not be restored."]
     assert (result.status, result.problems) == ("", ("status not restored: RuntimeError",))
 
 

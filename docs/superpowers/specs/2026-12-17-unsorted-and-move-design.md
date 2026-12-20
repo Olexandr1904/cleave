@@ -180,7 +180,8 @@ which the actions treat as a failed write. Jira's version is `PUT /issue/<key>` 
 - Back to Unsorted, in a labelled organization, removes the trigger labels with the repo label, in one write
   (Unsorted's Take writes them again); a Move that falls back removes them with the target's label. Its order is
   labels, status, then the comment, which ends `The ticket is back in its earlier status.` only when the status came
-  back, else `The ticket's status was not changed.`. A run with no recorded status names that as a failure (`status not restored: no earlier status
+  back, `The ticket's earlier status could not be restored.` when its transition raised, else `The ticket's status
+  was not changed.`. A run with no recorded status names that as a failure (`status not restored: no earlier status
   recorded`).
 - Move whose old label was not removed (or with no tracker) writes nothing more: no target label, no comment, no
   status; it answers `the old label stayed; move the ticket by hand`.

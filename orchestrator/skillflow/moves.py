@@ -149,14 +149,14 @@ class TicketMoves:
             return ""
         if labels:
             await _write(problems, run.ticket_id, "label not removed", tracker.remove_labels(run.ticket_id, labels))
-        status = self._status(run)
+        status = tried = self._status(run)
         if not status:
             problems.append("status not restored: no earlier status recorded")
         elif not await _write(problems, run.ticket_id, "status not restored",
                               tracker.transition_ticket(run.ticket_id, status)):
             status = ""
         await _write(problems, run.ticket_id, "comment not posted",
-                     tracker.add_comment(run.ticket_id, _comment(run, restored=bool(status))))
+                     tracker.add_comment(run.ticket_id, _comment(run, restored=bool(status), tried=bool(tried))))
         return status
 
     def _status(self, run: SkillRun) -> str:
@@ -180,16 +180,22 @@ def _handoff(run: SkillRun, old_repo: str, text: str) -> str:
             f"## Cleave's last message about this run (as relayed to the operator)\n\n{text}\n")
 
 
-def _comment(run: SkillRun, *, restored: bool) -> str:
+def _comment(run: SkillRun, *, restored: bool, tried: bool) -> str:
     """Cleave's own words, in English: the session's text is in the operator's language. `restored`: whether the
-    ticket's earlier status was written back."""
+    ticket's earlier status was written back; `tried`: whether its transition was made at all (one that raised may
+    have moved the ticket part of the way)."""
     repo_id = run.scope.partition("/")[2]
     if run.state == "no_change":
         outcome = f" ({run.outcome})" if run.outcome else ""
         text = f"Cleave: {repo_id} has nothing to change for this ticket{outcome}."
     else:
         text = f"Cleave stopped work on this ticket in {repo_id}."
-    text += " The ticket is back in its earlier status." if restored else " The ticket's status was not changed."
+    if restored:
+        text += " The ticket is back in its earlier status."
+    elif tried:
+        text += " The ticket's earlier status could not be restored."
+    else:
+        text += " The ticket's status was not changed."
     return f"{text}\n\n{run.status_line}" if run.status_line else text
 
 
