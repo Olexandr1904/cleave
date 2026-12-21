@@ -43,8 +43,8 @@ TEXTS: dict[str, str] = {
     "Approve": "Схвалити",
     "Request changes": "Запросити зміни",
     "request changes (GitLab: posted as comments)": "запросити зміни (GitLab: буде опубліковано коментарями)",
-    'GitLab has no request-changes review: reply "post …" to comment.':
-        'У GitLab немає рев\'ю із запитом змін: відповідайте "post …", щоб коментувати.',
+    'Cleave does not post Request changes on GitLab: reply "post …" to comment.':
+        'Cleave не публікує запит змін у GitLab: відповідайте "post …", щоб коментувати.',
     "Reply to this message: {commands}": "Відповідайте на це повідомлення: {commands}",
     "… {lines} — the full report is on the dashboard": "… ще {lines} — повний звіт на дашборді",
 

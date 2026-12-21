@@ -523,8 +523,8 @@ class JobRunner:
                 except FixError as e:
                     await self._fail(job, str(e))
                     return
-            outcome, changed_config = await self._session(ctx, job, paths, prepared.clone, run,
-                                                          prepared.pr.changed_files)
+            files = prepared.pr.changed_files if prepared.files is None else prepared.files  # GitLab's: Prepare's
+            outcome, changed_config = await self._session(ctx, job, paths, prepared.clone, run, files)
             await self._settle_outcome(ctx, job, paths, run, prepared, outcome, changed_config, started)
         finally:  # the job clone and its worktree, whatever happened: the job's copy keeps what is kept
             # The run as stored now: _fail and the chat may have written its error and notes since.
@@ -697,6 +697,8 @@ class JobRunner:
             pr = prepared.pr
             key = m.group(0) if (m := TICKET_KEY.search(pr.title)) else ""
             run.title, run.url, run.ticket_key, run.files = pr.title, pr.url, key, pr.changed_files
+        if not run.files and prepared.files is not None:  # GitLab gave no count (a null changes_count): Prepare's
+            run.files = prepared.files
         # A self-review: its message offers "fix" (when its report has a confirmed finding).
         run.findings_fixable = (review and row is not None and "author" in row.roles
                                 and ctx.cfg.process.has_address_doc)

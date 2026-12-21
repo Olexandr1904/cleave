@@ -842,6 +842,26 @@ async def test_check_review_names_the_first_unit_not_shown():
 
 
 @respx.mock
+async def test_check_review_takes_no_old_side_thread_for_an_inline_unit():
+    # During the confirm run the operator opens a thread by hand on the old side of line 5 (a removed line),
+    # starting with the same title: it is not the unit's, whose comment is on the new side. Nor is one on the new
+    # side whose text differs past the title.
+    mocked_post([discussion("x", mine(210, "**NPE**\n\nBy hand.", pos=position("app/Cart.kt", None, 5))),
+                 discussion("y", mine(211, INLINE_1["body"], pos=position("app/Cart.kt", None, 5))),
+                 discussion("z", mine(212, "**NPE**\n\nBy hand.", pos=position("app/Cart.kt", 5)))])
+    check = await reader().check_review(12, "erin", set(), post_plan(UNIT_1), "COMMENT", HEAD)
+    assert check == ReviewCheck("GitLab shows no note for #1", (), (), True)
+    # The unit's note: on the new side (a context line's has its old line too), its text as GitLab keeps it, with
+    # other line endings or spacing.
+    for body, pos in ((INLINE_1["body"], position("app/Cart.kt", 5, 4)),
+                      (INLINE_1["body"].replace("\n", "\r\n") + "\n", position("app/Cart.kt", 5)),
+                      ("**NPE**\n\nRead before the  check.  ", position("app/Cart.kt", 5))):
+        mocked_post([discussion("d1", mine(202, body, pos=pos))])
+        check = await reader().check_review(12, "erin", set(), post_plan(UNIT_1), "COMMENT", HEAD)
+        assert (check.why, check.ids) == (None, (202,)), body
+
+
+@respx.mock
 async def test_check_review_does_not_compare_the_positions_head():
     # GitLab moves a note's position to each new head: the note is the unit's whatever head_sha it shows now.
     mocked_post([discussion("d1", mine(202, INLINE_1["body"], pos=position("app/Cart.kt", 5, head_sha="f" * 40)))])

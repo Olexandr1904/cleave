@@ -98,8 +98,6 @@ class ReviewerActions:
         failing. Reviews paused blocks none of it."""
         if job.scope not in self._contexts:
             return tr(_GONE)
-        if cmd.action == "post" and cmd.event == "REQUEST_CHANGES" and self._contexts[job.scope].forge.name == GITLAB:
-            return tr('GitLab has no request-changes review: reply "post …" to comment.')
         checked = self._check(job, cmd)
         if isinstance(checked, str):
             return checked
@@ -259,7 +257,12 @@ class ReviewerActions:
         return outcome.state
 
     def _check(self, job: Job, cmd: ReplyCommand) -> ReplyCommand | str:
-        """The command as it runs against the job ("all confirmed" expanded), or why nothing is done."""
+        """The command as it runs against the job ("all confirmed" expanded), or why nothing is done. Every path
+        checks here (a typed reply, the model's reading before its Yes / No, a post after a push)."""
+        ctx = self._contexts.get(job.scope)
+        forge = ctx.forge.name if ctx is not None else GITHUB
+        if cmd.action == "post" and cmd.event == "REQUEST_CHANGES" and forge == GITLAB:
+            return tr('Cleave does not post Request changes on GitLab: reply "post …" to comment.')
         if cmd.action in _PR_ACTIONS:
             return outdated_line(job.state, job.reason) if job.state in _OUTDATED else cmd
         if cmd.action == "again":  # as "review again": a failed fix job's line takes it too
@@ -271,9 +274,7 @@ class ReviewerActions:
         run = self._store.run(job.id)
         report = _report(run)
         posted = self._store.posted_numbers(job, report)
-        ctx = self._contexts.get(job.scope)
-        return check_command(cmd, job.kind, report, run.replies, posted, set(run.drafted),
-                             forge=ctx.forge.name if ctx is not None else GITHUB)
+        return check_command(cmd, job.kind, report, run.replies, posted, set(run.drafted), forge=forge)
 
     def _pr_action(self, action: str, scope: str, number: int) -> tuple[str, str]:
         return self._review_again(scope, number) if action == "review_again" else self._skip(scope, number)

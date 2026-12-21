@@ -346,6 +346,24 @@ async def test_gitlab_repost_skips_ledger(tmp_path):
     assert [path for _, path, _ in fake.writes] == ["/notes", "/discussions", "/discussions", "/discussions"]
 
 
+async def test_gitlab_second_review_at_the_head_posts_its_own_first_item(tmp_path):
+    # Review now at the same head: the new report numbers from 1 again, and its #1 is another finding. The ledger
+    # holds the first review's #1 by what it is, so this one posts.
+    fake = FakeGitLab()
+    first = await Rig(tmp_path, fake).post(ReplyCommand("post", (1,), "COMMENT", no_summary=True))
+    assert first.state == "posted"
+    report = REPORT.replace(
+        "### [ ] 1. NPE on an empty list\n**File:** `app/src/main/CartRepository.kt:88`\n"
+        "The list is read before the null check.",
+        "### [ ] 1. Cursor never closed\n**File:** `app/src/main/LegacySync.kt:301`\nThe cursor is never closed.")
+    rig = Rig(tmp_path, fake, report=report)
+    out = await rig.post(ReplyCommand("post", (1,), "COMMENT", no_summary=True))
+    assert (out.state, out.text) == ("posted", f"Posted on !12 at 26c4929c5 — COMMENT, 1 note: {urls(1002)}\n"
+                                               "inline: 1")
+    assert [(path, data["position"]["new_path"], data["position"]["new_line"]) for _, path, data in fake.writes] == [
+        ("/discussions", "app/src/main/CartRepository.kt", 88), ("/discussions", "app/src/main/LegacySync.kt", 301)]
+
+
 async def test_gitlab_approve_only(tmp_path):
     fake = FakeGitLab()
     rig = Rig(tmp_path, fake)

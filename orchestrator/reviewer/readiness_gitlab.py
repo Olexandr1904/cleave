@@ -92,7 +92,7 @@ def turns_for(mr: dict, discussions: list[dict], reviewers: list[dict], commits:
     GET …/reviewers gives them (with their states), `commits` with their parent_ids, `versions` as GET …/versions
     gives them (one per push), `approvals` who approved it."""
     author, draft = _login(mr), mr["draft"]
-    # When each reviewer last reviewed, and when changes were asked for: their newest note of these.
+    # When each reviewer last reviewed: their newest note of these.
     reviewed_at = _review_notes(discussions)
     pushed = _newest_push(versions, commits)
     turns = []
@@ -115,8 +115,11 @@ def turns_for(mr: dict, discussions: list[dict], reviewers: list[dict], commits:
     turns += [Turn(author, "address_review", reviewer=login) for login in changes]
     if not draft and not mr["reviewers"]:
         turns.append(Turn(author, "request_review"))
+    # When changes were asked for: the reviewer's newest "requested changes" note (a comment since does not ask
+    # again), else, without one, their newest note.
+    requests = [n for n in reviewed_at if n["system"]]
     for login in changes:
-        asked = _newest(reviewed_at, login)
+        asked = _newest(requests, login) or _newest(reviewed_at, login)
         if asked is not None and pushed is not None and pushed > asked:
             turns.append(Turn(author, "request_review", reviewer=login))
     if draft:

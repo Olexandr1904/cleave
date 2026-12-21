@@ -222,6 +222,22 @@ def test_request_review_after_changes():
                        "request_review") == [Turn("alice", "request_review", reviewer="bob")], body
 
 
+def test_request_dated_by_its_own_note_not_a_later_comment():
+    # Bob asks for changes at T1, alice pushes at T2, bob comments at T3 and still asks for them: the push came
+    # after the request, so alice may re-request. Bob's comment does count as reviewing since the push.
+    asked = [reviewer("bob", "requested_changes")]
+    later = [thread("s1", note(1, "bob", T1, system=True, body="requested changes")),
+             thread("d1", note(2, "bob", T3, resolvable=False))]
+    found = turns(discussions=later, reviewers=asked, commits=[commit("c2", T2), commit("c1", T0)])
+    assert actions(found, "request_review") == [Turn("alice", "request_review", reviewer="bob")]
+    assert actions(found, "address_review") == [Turn("alice", "address_review", reviewer="bob")]
+    assert actions(found, "review") == []
+    # Asked again at T3, after the push: the push is not after the newest request.
+    again = [*later, thread("s2", note(3, "bob", T3, system=True, body="requested changes"))]
+    found = turns(discussions=again, reviewers=asked, commits=[commit("c2", T2), commit("c1", T0)])
+    assert actions(found, "request_review") == []
+
+
 def test_silent_request_for_changes_is_a_review():
     # Changes requested with no comment end bob's own review turn, until a commit comes after them.
     asked = [reviewer("bob", "requested_changes")]

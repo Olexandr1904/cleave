@@ -65,6 +65,7 @@ class Prepared:
     pr: PRFull
     drift: bool
     clone: ReviewClone  # the job clone the session runs in
+    files: int | None = None  # the changed files Prepare counted from the diff (GitLab); None: the forge's count
 
 
 def job_paths(
@@ -366,9 +367,12 @@ async def _prepare_job_clone(
     for name, text in (copies or {}).items():  # the session reads no file outside its directory
         (run / name).write_text(text, encoding="utf-8")
     files, changed = pr.changed_files, pr.additions + pr.deletions
+    counted: int | None = None
     if ctx.forge.name == GITLAB:
-        # The MR API has no additions or deletions: count them from the diff.
+        # The MR API has no additions or deletions: count them from the diff. Its file count is null until GitLab
+        # has computed the diff: the runner takes this one.
         files, changed = _numstat(await clone.diff(merge_base, head, "--numstat"))
+        counted = files
         # GitLab's poster anchors by Cleave's map (GitHub's tools by the repo's own). The session reads the run's
         # copy; the poster, after the job, the job copy's (a name it reserves). A repo's prepare step that writes the
         # same name in the run directory (below) overrides only the first.
@@ -405,4 +409,4 @@ async def _prepare_job_clone(
         if result.returncode != 0:
             tail = stderr_tail(ctx.clone.redact(result.stderr))  # the review clone's redact knows the token
             raise PrepareError("failed", f"prepare step {i} failed: {tail}", drift)
-    return Prepared(pr, drift, clone)
+    return Prepared(pr, drift, clone, counted)

@@ -12,6 +12,21 @@ MOVE_LIMIT = 5  # a finding this near an anchor line moves there; further away i
 ANCHORS_PREPARED = "anchors.prepared.json"
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# The escapes of a path Git quotes: a byte in octal, or one of these characters.
+_ESCAPE = re.compile(r'\\([0-3][0-7]{2}|[abtnvfr"\\])')
+_ESCAPED = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _unquoted(name: str) -> str:
+    """A path as Git quotes it, between '"' (one holding a control character, a '"' or a '\\'): its C-style
+    escapes decoded, the bytes read as UTF-8."""
+    body, path, at = name[1:-1], bytearray(), 0
+    for m in _ESCAPE.finditer(body):
+        path += body[at:m.start()].encode("utf-8")
+        path.append(int(m[1], 8) if len(m[1]) == 3 else _ESCAPED[m[1]])
+        at = m.end()
+    path += body[at:].encode("utf-8")
+    return path.decode("utf-8", errors="replace")
 
 
 def _walk(diff_text: str) -> Iterator[tuple[str, int, int, str]]:
@@ -29,7 +44,7 @@ def _walk(diff_text: str) -> Iterator[tuple[str, int, int, str]]:
         elif not in_hunk and line.startswith("+++ "):
             name = line[4:].split("\t")[0]
             if name.startswith('"') and name.endswith('"'):
-                name = name[1:-1]
+                name = _unquoted(name)
             path = None if name == "/dev/null" else name[2:] if name[:2] == "b/" else name
         elif (m := _HUNK.match(line)) and path is not None:
             old, new, in_hunk = int(m[1]), int(m[2]), True

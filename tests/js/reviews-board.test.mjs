@@ -576,7 +576,8 @@ test('a merge GitHub blocks while no check ran offers Re-run CI on its card and 
 });
 
 test('rerun shown when no_checks on a fix_checks turn', () => {
-  // GitLab: my MR's head pipeline failed or is missing, and Re-run CI starts it again; a merge beside it stays a merge.
+  // GitLab: my MR's head pipeline failed or is missing, and Re-run CI starts it again; a merge beside it is no move
+  // first, whatever the turns' order (as master chose Re-run CI at a merge while no check ran).
   const failed = pr(7, { roles: ['author'], my_turns: ['fix_checks'], no_checks: true });
   assert.equal(B.columnOf(failed), 'fix');
   assert.deepEqual(B.turnMove(failed, 'fix'), { kind: 'rerun' });
@@ -585,7 +586,9 @@ test('rerun shown when no_checks on a fix_checks turn', () => {
   const mergeable = { ...failed, my_turns: ['fix_checks', 'merge'] };
   assert.deepEqual(B.turnMove(mergeable, 'fix'), { kind: 'rerun' });
   assert.equal(B.moveText(mergeable, 'fix', 'octo').text, 'fix checks: re-run CI, merge');
-  assert.deepEqual(B.turnMove({ ...mergeable, my_turns: ['merge', 'fix_checks'] }, 'fix'), { kind: 'merge' });
+  assert.deepEqual(B.turnMove({ ...mergeable, my_turns: ['merge', 'fix_checks'] }, 'fix'), { kind: 'rerun' });
+  assert.deepEqual(B.turnMove({ ...mergeable, my_turns: ['merge', 'fix_checks'], no_checks: false }, 'fix'),
+    { kind: 'merge' });
   assert.equal(B.turnMove({ ...failed, no_checks: false }, 'fix'), null);
   assert.equal(B.moveText({ ...failed, no_checks: false }, 'fix', 'octo').text, 'fix checks');
 });

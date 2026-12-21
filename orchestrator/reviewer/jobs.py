@@ -94,7 +94,7 @@ def plan_jobs(
     `answered(job)`: the thread ids of an address job's replies that landed. `pushed_from(job)`: the head its
     landed push started from, "" without one. `review_bodies`: whether the forge has review bodies (GitHub); on one
     without (GitLab) an address turn that names no thread (`address_review`) leaves a job nothing to answer, so no
-    address job is queued for it.
+    address job is queued for it, and it keeps its turn line.
     """
     plan = Plan([], [], [])
     states: dict[str, tuple[str, str]] = {}  # job id -> (state, reason)
@@ -189,11 +189,11 @@ def plan_jobs(
             states.setdefault(j.id, (state, reason))
     plan.states = [(job_id, state, reason) for job_id, (state, reason) in states.items()]
     if not first_poll:
-        _line_turns(plan, scope, update, cfg)
+        _line_turns(plan, scope, update, cfg, review_bodies)
     return plan
 
 
-def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig) -> None:
+def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig, review_bodies: bool) -> None:
     """A PR's line turns are my turns on it, one per action, that get no job. A PR on the board
     with a new one, or with a gone turn while some stand, gets a LineTurns of all that stand; one
     whose last went is cleared."""
@@ -202,11 +202,12 @@ def _line_turns(plan: Plan, scope: str, update: BoardUpdate, cfg: ReviewerConfig
         new.setdefault(change.number, set()).add(change.action)
     gone = {change.number for change in update.gone_turns}
     for number, row in update.rows.items():
-        # An address turn the address rule does not take (the PR is not mine) keeps its line, as in a repo
-        # without address_doc.
+        # An address turn the address rule does not take keeps its line, as in a repo without address_doc: the PR
+        # is not mine, or (on a forge without review bodies) the turn names no thread.
         address = cfg.process.has_address_doc and "author" in row.roles
+        taken = {t["action"] for t in row.my_turns if review_bodies or t["threads"]}
         standing = [c for c in _changes(number, row.my_turns, set())
-                    if job_kind(c.action, address) is None]
+                    if job_kind(c.action, address and c.action in taken) is None]
         lines = [turn_line(scope, row, c) for c in standing]
         news = tuple(line for c, line in zip(standing, lines) if c.action in new.get(number, ()))
         if news or (standing and number in gone):

@@ -83,14 +83,15 @@ def _where(position: dict) -> dict:
 
 def _shows(note: dict, payload: dict, starters: set[int]) -> bool:
     """Whether `note` is the one a planned unit posts (check_review); `starters`: the first note of each
-    discussion."""
+    discussion. An inline unit's comment is on the new side: its note is at that new path and line, its text the
+    comment's word for word (any spacing or line ending GitLab may change aside)."""
     position = note.get("position")
     if not payload["comments"]:  # the body note
         return not position and normal_body(note["body"]) == normal_body(payload.get("body", ""))
     comment = payload["comments"][0]
     return (note["id"] in starters and bool(position)
-            and _where(position) == {"path": comment["path"], "line": comment["line"]}
-            and note["body"].startswith(comment["body"].split("\n", 1)[0]))
+            and (position.get("new_path"), position.get("new_line")) == (comment["path"], comment["line"])
+            and note["body"].split() == comment["body"].split())
 
 
 def _unit(numbers: tuple[int, ...]) -> str:
@@ -369,7 +370,7 @@ class GitLabForgeReader:
         """One read of a review post's post-condition: the MR's discussions, then its approvals. Each planned unit
         (plan.payloads, in order) is shown by a note of mine that GitLab did not list before the post (`before`)
         and no earlier unit took: the body unit's by a note at no line with the planned text, an inline unit's by
-        the first note of a discussion at its comment's path and line that starts with its `**<title>**` line. A
+        the first note of a discussion on the new side at its comment's path and line, with its text (`_shows`). A
         note's position is not compared with `head`: GitLab moves it to each new head, and posting refuses a moved
         head before it posts. `landed` holds the units shown up to the first that is not; an APPROVE also needs me
         among the approvers (`approved`), and one with no unit (an approve without a body) lands as that approval, its id my
