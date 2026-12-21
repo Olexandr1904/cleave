@@ -45,7 +45,7 @@ typed (the operator chose line breaks only, no Markdown).
 **Interfaces:**
 - Produces: `_adf_paragraphs(text: str) -> list[dict]`, the `content` of the comment's ADF doc.
 
-- [ ] **Step 1: Write the failing tests** in `TestJiraComment`, each reading the posted body with
+- [x] **Step 1: Write the failing tests** in `TestJiraComment`, each reading the posted body with
   `json.loads(route.calls[0].request.content)["body"]`:
   - `test_add_comment` (one line): content is `[{"type": "paragraph", "content": [{"type": "text", "text": "Pipeline started"}]}]`.
   - `test_add_comment_blank_line_starts_a_paragraph`: `"PR opened: https://x/pr/1\n\nFirst line\nSecond line"` gives
@@ -55,8 +55,8 @@ typed (the operator chose line breaks only, no Markdown).
   - `test_add_comment_only_whitespace`: `" \n\n "` gives `[{"type": "paragraph", "content": []}]`.
   - `test_add_comment_reads_back_with_its_prefix`: `_extract_adf_text(body)` of the two-paragraph comment equals
     `"PR opened: https://x/pr/1\nFirst line\nSecond line"` and starts with `"PR opened: "`.
-- [ ] **Step 2: Run them, see the new ones fail.** `.venv/bin/python -m pytest tests/integration/test_jira_adapter.py -k Comment -q`
-- [ ] **Step 3: Implement `_adf_paragraphs` and use it in `add_comment`.**
-- [ ] **Step 4: Run them, see them pass; run the whole suite** (`tests --ignore=tests/e2e`, under `timeout`): only the
+- [x] **Step 2: Run them, see the new ones fail.** `.venv/bin/python -m pytest tests/integration/test_jira_adapter.py -k Comment -q`
+- [x] **Step 3: Implement `_adf_paragraphs` and use it in `add_comment`.**
+- [x] **Step 4: Run them, see them pass; run the whole suite** (`tests --ignore=tests/e2e`, under `timeout`): only the
   known environment failures.
-- [ ] **Step 5: Add the docs section and commit.**
+- [x] **Step 5: Add the docs section and commit.**

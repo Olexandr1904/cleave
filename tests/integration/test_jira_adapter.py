@@ -270,14 +270,6 @@ class TestJiraTransition:
 
 
 class TestJiraComment:
-    @respx.mock
-    async def test_add_comment(self, adapter):
-        respx.post(
-            "https://test.atlassian.net/rest/api/3/issue/TEST-123/comment",
-        ).mock(return_value=httpx.Response(201, json={"id": "1"}))
-
-        await adapter.add_comment("TEST-123", "Pipeline started")
-
     @staticmethod
     async def _posted(adapter, comment: str) -> dict:
         """The ADF body add_comment sends for `comment`."""
@@ -314,6 +306,12 @@ class TestJiraComment:
             ]},
             {"type": "paragraph", "content": [{"type": "text", "text": "C"}]},
         ]
+
+    async def test_add_comment_lone_carriage_return_is_a_break(self, adapter):
+        body = await self._posted(adapter, "A\rB")
+        assert body["content"] == [{"type": "paragraph", "content": [
+            {"type": "text", "text": "A"}, {"type": "hardBreak"}, {"type": "text", "text": "B"},
+        ]}]
 
     async def test_add_comment_only_whitespace(self, adapter):
         # ADF refuses an empty text node; a paragraph with no content is valid.
