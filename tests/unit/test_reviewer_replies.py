@@ -895,6 +895,18 @@ async def test_push_anyway_button_of_a_findings_fix_that_failed_lint_asks_for_th
     await rig.tap("rv_ok", echo_id(rig.chat.sent[0][1]), rig.last_id())
     assert rig.posting.calls == [("push_fix", SCOPE, rig.job.id, {"anyway": True, "then_post": False})]
 
+@pytest.mark.parametrize("kind, message_id, echo", [
+    ("address", 200, f"Push the fix that failed lint to !{N}, then post every drafted reply?"),
+    ("findings", 300, f"Push the fix that failed lint to !{N}?"),
+])
+async def test_a_gitlab_repos_push_anyway_of_a_fix_that_failed_lint_writes_its_mr_with_a_bang(
+        tmp_path, kind, message_id, echo):
+    rig = address_rig(tmp_path) if kind == "address" else findings_rig(tmp_path)
+    rig.ctx.forge.name = "GitLab"
+    fail_lint(rig)
+    await rig.tap("rv_pushx", rig.job.id, message_id)
+    assert rig.chat.sent[0][0] == echo
+
 async def test_push_anyway_button_of_a_fix_with_protected_files_that_failed_lint_names_the_files(tmp_path):
     rig = address_rig(tmp_path)
     protect(rig)

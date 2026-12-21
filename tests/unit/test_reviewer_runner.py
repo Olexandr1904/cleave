@@ -2560,6 +2560,42 @@ async def test_lint_holds_the_build_slot(tmp_path, monkeypatch):
     await run_address(rig)
     assert seen == [True] and not rig.slot.locked()
 
+@pytest.mark.parametrize("command, result", [
+    (":", "passed"),
+    ('echo "$PWD/app/src/A.kt:3:1: too long [MaxLineLength]"; exit 1', "failed"),   # on the fix's lines
+    ('echo "$PWD/app/src/B.kt:3:1: too long [MaxLineLength]"; exit 1', "passed"),   # elsewhere
+])
+async def test_a_gitlab_repos_fix_is_linted_as_a_github_repos(tmp_path, monkeypatch, command, result):
+    """The lint reads and writes no forge: on a GitLab repo the same fix gets the same lint, from the same git steps
+    and command, as on a GitHub repo."""
+    seen = {}
+    for forge in ("GitHub", "GitLab"):
+        with monkeypatch.context() as patch:   # each rig fakes the runner module's git steps on its own
+            rig = lint_rig(tmp_path / forge, patch, command)
+            rig.forge.name = forge
+            job, run = await run_address(rig)
+            seen[forge] = (rig.state(job), run.fix, rig.calls, rig.argv)
+    assert seen["GitLab"] == seen["GitHub"]
+    assert seen["GitLab"][1]["lint"]["result"] == result
+
+async def test_a_gitlab_repos_fix_that_failed_lint_is_held_for_push_anyway_under_its_mr(tmp_path, monkeypatch):
+    rig = lint_rig(tmp_path, monkeypatch, 'echo "$PWD/app/src/A.kt:3:1: too long [MaxLineLength]"; exit 1')
+    rig.forge.name = "GitLab"
+    held = []
+    spied = runner_module.run_command   # the rig's spy
+    async def spy(argv, **kw):
+        held.append(rig.slot.locked())
+        return await spied(argv, **kw)
+    monkeypatch.setattr(runner_module, "run_command", spy)
+    await run_address(rig)
+    assert held == [True] and not rig.slot.locked()   # inside the daemon's build slot, as on GitHub
+    [text] = rig.chat.texts
+    assert text.splitlines()[0] == '[acme/app] Threads on your PR !1712 "Fix cart sync"'
+    assert text.splitlines()[2] == ('Lint failed on the fix: the lint found problems in the fix\'s files. Cleave pushes'
+                                    ' it only on "push anyway".')
+    assert '"push anyway"' in text.splitlines()[-2] and "!1712" not in text.splitlines()[-2]
+    assert [b.label for b in rig.chat.buttons[-1]] == ["Push anyway + reply all…", "Diff"]
+
 async def test_lint_base_placeholder(tmp_path, monkeypatch):
     rig = lint_rig(tmp_path, monkeypatch, 'echo "app/A.kt:1: on {base}"; exit 1')
     rig.pr = dataclasses.replace(PR, base="release/1.2")
