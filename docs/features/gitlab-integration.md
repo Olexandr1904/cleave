@@ -115,10 +115,10 @@ reviewer:
   a commit made before a review note but pushed after it brings a new
   review turn. A review lands as notes (the body
   note with the Summary and the findings outside the diff, then one diff
-  discussion per inline finding, then the approval), never as a
-  request-changes review: Comment and Approve only. Resolving a thread
-  the operator answered is the reviewer's move, so `resolve_threads` is
-  never a turn. Re-run CI retries the failed head pipeline, or starts
+  discussion per inline finding, then the approval): Cleave does not
+  post Request changes on GitLab, so Comment and Approve only. Resolving
+  a thread the operator answered is the reviewer's move, so
+  `resolve_threads` is never a turn. Re-run CI retries the failed head pipeline, or starts
   one when the head has none; it pushes no commit.
 
 ## References

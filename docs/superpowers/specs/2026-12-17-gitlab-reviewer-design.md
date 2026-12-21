@@ -157,8 +157,8 @@ touches the thread's line) are ignored for turns, so a push alone neither brings
 | `review` | the operator is a reviewer, not the author; the MR is not a draft; the operator has not approved it; and the operator wrote no note after the newest push that brought a commit that is not merge-only (a commit with two or more parents is merge-only) |
 | `recheck` | the operator is not the author, and a discussion the operator started is unresolved with a last note by someone else |
 | `answer_threads` | the operator is the author, and a discussion someone else started is the operator's to answer |
-| `address_review` | the operator is the author, and a reviewer's state is `requested_changes` (an instance whose reviewers carry no state never emits it). GitLab has no review bodies, so this turn alone starts no address job and makes no Fix now: a session would have nothing to answer. The board shows it, and Re-request answers it |
-| `request_review` | the operator is the author, the MR is not a draft and has no reviewer; or a reviewer's state is `requested_changes` and a push that brought a non-merge-only commit came after it (`reviewer` = that login) |
+| `address_review` | the operator is the author, and a reviewer's state is `requested_changes` (an instance whose reviewers carry no state never emits it). GitLab has no review bodies, so this turn alone starts no address job and makes no Fix now: a session would have nothing to answer. The board and its Telegram turn line show it, and Re-request answers it |
+| `request_review` | the operator is the author, the MR is not a draft and has no reviewer; or a reviewer's state is `requested_changes` and a push that brought a non-merge-only commit came after the request, dated by that reviewer's newest "requested changes" system note (by their newest note when there is none; a comment since does not ask again) (`reviewer` = that login) |
 | `finish_draft` | the operator is the author and the MR is a draft |
 | `resolve_conflicts` | the operator is the author and the MR has conflicts |
 | `fix_checks` | the operator is the author and the head pipeline failed |
@@ -188,7 +188,8 @@ discussion per inline item (`POST …/discussions` with a `text` position: `base
 MR's `diff_refs`, `new_path`, `new_line`, and `old_line` too for a context line), then the approval when the event is
 `APPROVE`. Each note is one unit of the plan (M = the number of units), so a partial post lands a prefix of them.
 
-**Events.** `COMMENT` → threads and note. `APPROVE` → threads, note, approval at the head (`sha`).
+**Events.** `COMMENT` → the body note, then the threads. `APPROVE` → the body note, the threads, then the approval
+at the head (`sha`).
 `REQUEST_CHANGES` has no portable REST form, so on a GitLab repo the Telegram message offers **Comment** and
 **Approve** only, and a report whose suggested event is `REQUEST_CHANGES` is offered as Comment with the
 suggestion shown in its text, with no confirmed finding too: a Comment of the Summary alone is one note there.
@@ -208,17 +209,20 @@ the body under `### Findings without a diff anchor`. The dry run reports `Anchor
 the GitHub tool does.
 
 **Ledger.** The per-head ledger (`ledgers/<project>/<repo>/PR_<n>/posted_<head9>.json`) records each landed item by
-number with its note id, the body note and the approval. A re-run skips what it holds, so a partial post is
-finished by posting again. A diff note GitLab refuses for what it is (a 4xx other than 401, 403 and 429: a position
+number, path, line and title with its note id, the body note and the approval. A re-run skips an item whose path,
+line and title it holds (another review at the head numbers its own items from 1), so a partial post is finished
+by posting again. A diff note GitLab refuses for what it is (a 4xx other than 401, 403 and 429: a position
 it cannot place, say) would be refused again: the answer says GitLab refused it and leaves its number out of the
 retry it offers, a partial post's and a "Not posted" one's alike (the refused note was the run's first).
 
 **Post-conditions.** The reader answers "what did the operator post on this PR at this head since T": GitHub from
-its reviews (today's `_verify`, moved behind the seam), GitLab from the discussions (notes by the operator created
-after T, positioned at the head, matched to the planned items by path, line and the `**<title>**` the body starts
-with), the body note (text equal to the planned body) and the approvals (the operator among `approved_by` when the
-event was `APPROVE`). Telegram says which numbers landed, which moved anchor, which went into the body, with a link
-to each note (`web_url#note_<id>`). Anything planned and not shown is "not posted: …", never "done".
+its reviews (today's `_verify`, moved behind the seam), GitLab from the discussions and the approvals. On GitLab the
+check takes the operator's notes whose ids were absent from the read made right before the confirm run, and
+matches each planned unit to one of them: a diff discussion's first note by its new-side path and line and its text
+(spacing aside), the body note by its text (equal to the planned body). It compares no time, and no note's position
+with the head: GitLab moves a position to each new head. The head is a separate check, made before the confirm run.
+The approvals need the operator among `approved_by` when the event was `APPROVE`. Telegram says which numbers
+landed, which moved anchor, which went into the body, with a link to each note (`web_url#note_<id>`). Anything planned and not shown is "not posted: …", never "done".
 
 **Replies (re-check and address).** A thread reply is `POST …/discussions/:id/notes`; a resolve is
 `PUT …/discussions/:id?resolved=true`. Read back with the threads snapshot, as today. The validation of the plan
@@ -332,8 +336,8 @@ exactly as on GitHub. The texts that say "The GitHub token of …" name the forg
 ## Designer's calls (not discussed with the operator)
 
 1. The built-in kinds are named `gitlab` (readiness and poster), not the older spec's `rule`.
-2. GitLab reviews post as separate diff discussions, then the body note, then the approval: no draft notes, which
-   need a newer GitLab and give nothing the post-condition needs.
+2. GitLab reviews post as the body note, then one diff discussion per inline item, then the approval: no draft
+   notes, which need a newer GitLab and give nothing the post-condition needs.
 3. `REQUEST_CHANGES` is not offered on GitLab (Comment / Approve only).
 4. `resolve_threads` is not emitted on GitLab; the operator's turn on their own MR is `answer_threads`.
 5. A merge-only commit is one with two or more parents; it neither triggers a review nor restarts the quiet window.
