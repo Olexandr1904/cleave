@@ -15,6 +15,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import unquote
 
 from orchestrator.reviewer.forge_words import GITHUB, GITLAB
 from orchestrator.reviewer.markdown import AMBIGUOUS_BREAKS, BOM, fenced, split_lines
@@ -72,8 +73,15 @@ _GITLAB_PATH = r"(?<![A-Za-z0-9_./-])[A-Za-z0-9_.][A-Za-z0-9_./-]*"
 _GITLAB_REFERENCE = re.compile(
     rf"(?:{_GITLAB_PATH})?[!#&$][0-9]+|{_GITLAB_PATH}@[0-9a-fA-F]{{7,40}}(?![0-9A-Za-z_])")
 # A link GitLab reads as a reference to an issue, an MR or an epic of its own instance, noting "mentioned in" on what
-# it names: a path that holds /issues/N, /merge_requests/N or /epics/N, with or without the "/-" before it.
-_GITLAB_LINKED_REFERENCE = re.compile(r"[/\\](?:-[/\\])?(issues|merge_requests|epics)[/\\]([0-9]+)", re.IGNORECASE)
+# it names: on its host, the item's route /<namespace>/<project>/-/issues/N (or merge_requests, epics; a group's
+# epic under the group's path), with or without the "/-". A path segment is a GitLab name, so "-" is none: a file
+# under /-/blob/ whose path holds /issues/5 is no issue. A backslash reads as a slash. Its scheme starts only where a
+# run of scheme characters starts, and a segment holds no ":" (linear).
+_GITLAB_LINKED_REFERENCE = re.compile(
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:[/\\]{2}(?P<host>[^/\\?#\s]*)"
+    r"(?P<path>(?:[/\\][A-Za-z0-9_.][A-Za-z0-9_.-]*)+?)"
+    r"[/\\](?:-[/\\])?(?P<kind>issues|merge_requests|epics)[/\\](?P<n>[0-9]+)(?![0-9A-Za-z_])", re.IGNORECASE)
+_AUTHORITY = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:[/\\]{2}([^/\\?#\s]*)")  # a URL's host, its user and port included
 # A line GitLab may run as a quick action: GitLab's own scan wants the "/" first on the line, a space before it is
 # refused too.
 _QUICK_ACTION = re.compile(r"\s*/([A-Za-z_]+)")
@@ -633,9 +641,18 @@ def _readings(raw: str) -> list[str]:
 
 def _cross_link(url: str, pr_url: str) -> bool:
     """Whether GitLab reads the link `url` as a reference to an issue, an MR or an epic (`_GITLAB_LINKED_REFERENCE`)
-    other than the PR the text is posted on (`pr_url`, "" for none): its own MR gets no "mentioned in" from it."""
-    return any(f"{url[:m.start()]}/-/{m[1]}/{m[2]}".lower() != pr_url.lower()
-               for m in _GITLAB_LINKED_REFERENCE.finditer(url))
+    on its host, other than the PR the text is posted on (`pr_url`): its own MR gets no "mentioned in" from it.
+    Without `pr_url` ("") GitLab's host is not known, and a link on any host is read as its. The link is read as
+    written and percent-decoded, as GitLab reads a link's destination."""
+    host = _host(m[1]) if (m := _AUTHORITY.match(pr_url)) else None
+    return any((host is None or _host(m["host"]) == host)
+               and f"{form[m.start():m.end('path')]}/-/{m['kind']}/{m['n']}".lower() != pr_url.lower()
+               for form in (url, unquote(url)) for m in _GITLAB_LINKED_REFERENCE.finditer(form))
+
+
+def _host(authority: str) -> str:
+    """A URL's host name, lowercase, without its user or port."""
+    return re.sub(r":[0-9]*$", "", authority.rpartition("@")[2]).lower()
 
 
 def _foreign(url: str, allowed: tuple[str, ...]) -> bool:

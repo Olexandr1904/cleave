@@ -491,6 +491,51 @@ def test_gitlab_links_to_other_issues_and_mrs_refused(text, link):
     assert body_problems(text, GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12) == [_ref(link)]
 
 
+@pytest.mark.parametrize("text", [
+    # A file whose path holds /issues/5 is no issue: a project's routes come after its "/-", its path never has one.
+    f"see {REPO_URL}/-/blob/main/docs/issues/5.md",
+    f"see [doc]({REPO_URL}/-/blob/main/docs/issues/5.md)",
+    f"see {REPO_URL}/-/tree/main/issues/5",
+    # GitLab reads such links on its own host only: a tracker's are not its issues.
+    "see https://tracker.example.com/issues/5",
+    "see [ticket](https://tracker.example.com/issues/5)",
+    "see https://tracker.example.com/team/repo/-/issues/5",
+])
+def test_gitlab_links_that_are_no_gitlab_item_allowed(text):
+    allowed = (*GITLAB_ALLOWED, "https://tracker.example.com/")
+    assert body_problems(text, allowed, forge="GitLab", pr_url=MR_12) == []
+
+
+def test_gitlab_link_to_another_projects_issue_refused():
+    link = "https://gitlab.example.com/team/repo/-/issues/5"
+    assert body_problems(f"see {link}", GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12) == [_ref(link)]
+    # GitLab reads a link's destination percent-decoded.
+    for link in ("https://gitlab.example.com/team/%72epo/-/issues/5",
+                 "https://gitlab.example.com/team/repo/-/issues%2F5"):
+        assert body_problems(f"[x]({link})", GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12) == [_ref(link)], link
+    # Without the MR's URL its host is not known: a link on any host is read as GitLab's.
+    tracker = "https://tracker.example.com/team/repo/-/issues/5"
+    assert body_problems(f"see {tracker}", (*GITLAB_ALLOWED, "https://tracker.example.com/"),
+                         forge="GitLab") == [_ref(tracker)]
+
+
+@pytest.mark.parametrize("hostile", [
+    lambda n: f"{REPO_URL}/-/blob/main" + "/issues/1" * (n // 9),
+    lambda n: f"{REPO_URL}" + "/issues/1" * (n // 9),
+    lambda n: "https://gitlab.example.com/team/" + "a" * n,
+    lambda n: "https://gitlab.example.com/team/" + "a/" * (n // 2),
+], ids=["blob-routes", "item-routes", "one-segment", "segments"])
+def test_gitlab_links_read_in_linear_time(hostile):
+    def runtime(text):
+        runs = []
+        for _ in range(3):
+            start = time.perf_counter()
+            body_problems(text, GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12)
+            runs.append(time.perf_counter() - start)
+        return min(runs)
+    assert runtime(hostile(160_000)) < 8 * runtime(hostile(40_000))
+
+
 def test_gitlab_links_to_the_mr_itself_allowed():
     for text in (f"{MR_12}#note_5", f"[diff]({MR_12}/diffs#26c4929c5_10_12)", f"{REPO_URL}/merge_requests/12"):
         assert body_problems(text, GITLAB_ALLOWED, forge="GitLab", pr_url=MR_12) == [], text

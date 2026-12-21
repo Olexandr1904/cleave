@@ -318,6 +318,7 @@ class ReviewerService:
         self._soon: dict[str, datetime] = {}
         self._merged: dict[str, dict[int, datetime]] = {}
         self._reran: dict[str, set[str]] = {}  # per repo, the empty commits Re-run CI pushed: never offered on them
+        self._rerunning: set[tuple[str, int]] = set()  # the GitLab MRs whose Re-run CI GitLab has not answered yet
 
     async def run(self, stop: asyncio.Event) -> None:
         """Poll every due repo, then wait until the next one is due (at most 60 s) or `stop`."""
@@ -844,10 +845,15 @@ class ReviewerService:
     async def _rerun_pipeline(self, ctx: RepoContext, row: BoardRow, head: str) -> tuple[str, str]:
         """Re-run CI on GitLab: the MR's head pipeline retried, or one started where the head has none
         (forge.rerun_ci), at the head the board showed (`head`), which GitLab's own MR must still show. No commit is
-        pushed. pr_move's (state, text)."""
+        pushed. The MR is claimed before GitLab is asked, until it answers: a press meanwhile sends nothing (with no
+        pipeline on the head, each request would start one). pr_move's (state, text)."""
         forge, ref = ctx.forge.name, pr_ref(row.number)
         if len(head) < _MIN_HEAD or not row.head_sha.startswith(head):
             return "refused", "The PR's head moved since the board showed it: refresh it."
+        claim = (ctx.scope, row.number)
+        if claim in self._rerunning:
+            return "refused", f"Re-run CI of {ref} is starting already: nothing more was sent."
+        self._rerunning.add(claim)
         try:
             started = await ctx.forge.rerun_ci(row.number, row.head_sha)
         except ForgeError as e:
@@ -858,6 +864,8 @@ class ReviewerService:
             if str(e) == "pipeline not failed":  # a second press before a poll lands here: it runs again
                 return "refused", f"The pipeline of {ref}'s head did not fail: nothing started. Refresh the board."
             return "failed", f"{forge} refused it ({e})."
+        finally:
+            self._rerunning.discard(claim)
         self._clear_no_checks(ctx.scope, row.number)
         self.poll_soon(ctx.scope)
         return "done", started

@@ -753,6 +753,19 @@ async def test_gitlab_meta_env_from_numstat(world, origin):
     assert "FILES=1\nCHANGED=1\n" in (world.paths.run_dir / "meta.env").read_text()
 
 
+async def test_gitlab_prepared_carries_its_own_file_count(world, origin):
+    # GitLab's changes_count is null until it has computed the diff (read as 0): the runner takes Prepare's count.
+    world.forge.name = "GitLab"
+    world.forge.pr = dataclasses.replace(world.forge.pr, changed_files=0)
+    prepared = await world.prepare()
+    assert (prepared.files, prepared.pr.changed_files) == (1, 0)
+
+
+async def test_github_prepared_has_no_file_count_of_its_own(world, origin):
+    prepared = await world.prepare()
+    assert (prepared.files, prepared.pr.changed_files) == (None, 14)
+
+
 def test_numstat_breaks_lines_at_newlines_only(tmp_path):
     """With core.quotepath=false (the review clone's diff) git prints a path's bytes above 0x7F as they are: a
     U+2028 in a name is no line break."""

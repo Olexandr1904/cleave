@@ -317,6 +317,20 @@ def test_address_review_alone_queues_no_address_job_on_gitlab():
     both = author_row(actions=(("answer_threads", ("T1",)), ("address_review", ())))
     assert plan([both], cfg=ADDR, review_bodies=False).queue == [(1, "address", A, f"{A}:T1")]
 
+def test_address_review_alone_keeps_its_turn_line_on_gitlab():
+    """No address job takes GitLab's address_review that names no thread: its line is its notice, as where address
+    is off. GitHub's job takes it, so it has no line. A thread turn beside it still gets the job and no line."""
+    alone = author_row(actions=(("address_review", ()),))
+    new = [TurnChange(1, "address_review", ())]
+    gitlab = plan([alone], new=new, cfg=ADDR, review_bodies=False)
+    assert gitlab.queue == [] and [t.state for t in gitlab.turns] == ["your turn — address_review"]
+    assert gitlab.turns[0].news == (gitlab.turns[0].line,)
+    assert plan([alone], new=new, cfg=ADDR).turns == []                                          # GitHub
+    both = author_row(actions=(("answer_threads", ("T1",)), ("address_review", ())))
+    p = plan([both], new=[TurnChange(1, "answer_threads", ("T1",)), *new], cfg=ADDR, review_bodies=False)
+    assert p.queue == [(1, "address", A, f"{A}:T1")]
+    assert [t.state for t in p.turns] == ["your turn — address_review"]
+
 def test_address_not_queued_while_a_job_covers_the_turn():
     done = job("address", key=f"{A}:T1,T2,T3", state="done")
     for state in ("queued", "running", "deferred", "done", "posted"):

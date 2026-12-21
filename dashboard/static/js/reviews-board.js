@@ -365,7 +365,8 @@ export function turnMove(pr, column) {
       return logins.length ? { kind: 'rerequest', logins } : { kind: 'request' };
     }
     if (action === 'finish_draft') return { kind: 'ready' };
-    if (action === rerunTurn(pr)) return { kind: 'rerun' };
+    // At either turn, whichever comes first: a merge waits for the checks Re-run CI starts.
+    if ((action === 'merge' || action === 'fix_checks') && rerunTurn(pr)) return { kind: 'rerun' };
     if (action === 'merge') return { kind: 'merge' };
   }
   return null;

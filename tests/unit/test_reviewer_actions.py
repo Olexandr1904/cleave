@@ -59,14 +59,29 @@ async def test_run_names_the_jobs_forge_without_a_telegram_block(tmp_path):
     assert result.texts == ["Queued a review of !1712 at 8f01a2b3c."]
 
 
+NO_REQUEST_CHANGES = 'Cleave does not post Request changes on GitLab: reply "post …" to comment.'
+
+
 async def test_gitlab_request_changes_reply_refused(tmp_path):
     rig = Rig(tmp_path)
     cmd = ReplyCommand("post", numbers=(1,), event="REQUEST_CHANGES")
     assert actions_of(rig).check(rig.job, cmd) == cmd   # GitHub: unchanged
     rig.ctx.forge.name = "GitLab"
-    assert actions_of(rig).check(rig.job, cmd) == 'GitLab has no request-changes review: reply "post …" to comment.'
+    assert actions_of(rig).check(rig.job, cmd) == NO_REQUEST_CHANGES
     approve = ReplyCommand("post", numbers=(1,), event="APPROVE")
     assert actions_of(rig).check(rig.job, approve) == approve
+    with telegram_language("uk"):
+        assert actions_of(rig).check(rig.job, cmd) == (
+            'Cleave не публікує запит змін у GitLab: відповідайте "post …", щоб коментувати.')
+
+
+async def test_gitlab_request_changes_free_text_refused_before_the_question(tmp_path):
+    # The model's reading is checked as a typed reply is: refused at once, so no Yes / No is asked for it.
+    cmd = ReplyCommand("post", numbers=(1,), event="REQUEST_CHANGES")
+    rig = Rig(tmp_path, parser=[cmd, cmd])
+    assert await actions_of(rig).understand(rig.job, "request changes on 1") == cmd   # GitHub: unchanged
+    rig.ctx.forge.name = "GitLab"
+    assert await actions_of(rig).understand(rig.job, "request changes on 1") == NO_REQUEST_CHANGES
 
 
 async def test_a_refusal_is_a_string_from_check(tmp_path):

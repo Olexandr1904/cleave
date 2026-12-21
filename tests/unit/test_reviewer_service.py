@@ -2115,6 +2115,31 @@ async def test_gitlab_rerun_ci_refused_or_unanswered(tmp_path, head, error, answ
     assert rig.service._seconds_to_due(c, rig.t) > 0
 
 
+class SlowGitLabMovesForge(GitLabMovesForge):
+    """GitLab answers Re-run CI only after another task ran: a second press can come meanwhile."""
+    async def rerun_ci(self, n, head):
+        await asyncio.sleep(0)
+        return await super().rerun_ci(n, head)
+
+
+async def test_gitlab_overlapping_rerun_ci_presses_send_one_request(tmp_path):
+    rig, _, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=PIPELINE_FAILED,
+                                    forge_class=SlowGitLabMovesForge)
+    answers = await asyncio.gather(*(rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]) for _ in range(2)))
+    assert answers == [("done", "Retried the failed jobs of pipeline 31."),
+                       ("refused", "Re-run CI of !1 is starting already: nothing more was sent.")]
+    assert forge.calls == [("rerun_ci", 1, A)]
+
+
+async def test_gitlab_rerun_ci_that_started_nothing_may_be_pressed_again(tmp_path):
+    rig, _, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=PIPELINE_FAILED,
+                                    forge_class=SlowGitLabMovesForge, fail=ForgeError("GitLab 403"))
+    assert (await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]))[0] == "failed"
+    forge.fail = None
+    assert (await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]))[0] == "done"
+    assert forge.calls == [("rerun_ci", 1, A)] * 2
+
+
 async def test_gitlab_move_refused_when_token_failing(tmp_path):
     failing = set()
     rig, _, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=PIPELINE_FAILED, failing=failing,

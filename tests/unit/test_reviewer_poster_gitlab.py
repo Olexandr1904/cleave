@@ -13,7 +13,7 @@ import respx
 from integrations.gitlab.gitlab_adapter import GitLabAdapter
 from orchestrator.reviewer.anchors import ANCHORS_PREPARED, anchor_map
 from orchestrator.reviewer.forge_gitlab import GitLabForgeReader
-from orchestrator.reviewer.poster_gitlab import GitLabPoster
+from orchestrator.reviewer.poster_gitlab import GitLabPoster, _position
 from orchestrator.reviewer.poster_output import DryItem, ReviewDryRun
 from orchestrator.reviewer.posting import check_dry_run
 from orchestrator.reviewer.report import parse_report
@@ -54,6 +54,10 @@ C1 = {"path": "app/src/main/CartRepository.kt", "line": 88, "side": "RIGHT",
       "body": "**NPE on an empty list**\n\nThe list is read before the null check."}
 C2 = {"path": "app/src/main/SyncWorker.kt", "line": 43, "side": "RIGHT",
       "body": "**Retry without backoff**\n\nNetwork retry rule.\n\n_(anchor moves to line 43)_"}
+# The ledger's identity of items 1, 2 and 5: the report's path, line and title.
+NPE = {"path": "app/src/main/CartRepository.kt", "line": 88, "title": "NPE on an empty list"}
+RETRY = {"path": "app/src/main/SyncWorker.kt", "line": 41, "title": "Retry without backoff"}
+STRINGS = {"path": "app/src/main/res/values/strings.xml", "line": 212, "title": "Untranslated key?"}
 
 
 @pytest.fixture(autouse=True)
@@ -270,8 +274,8 @@ async def test_dry_run_far_item_goes_to_body(tmp_path):
 
 
 async def test_dry_run_skips_ledger(tmp_path):
-    ledger = [{"body": BODY, "summary": True, "note_id": 501}, {"number": 5, "note_id": 501},
-              {"number": 1, "note_id": 502}]
+    ledger = [{"body": BODY, "summary": True, "note_id": 501}, {"number": 5, "note_id": 501, **STRINGS},
+              {"number": 1, "note_id": 502, **NPE}]
     dry = await dry_run(tmp_path, (1, 2, 5), ledger=ledger)
     assert [item.number for item in dry.items] == [1, 2, 5]
     assert (dry.summary, dry.skipped, dry.comments, dry.reviews) == (False, 2, 1, 1)
@@ -281,9 +285,24 @@ async def test_dry_run_skips_ledger(tmp_path):
 
 
 async def test_dry_run_nothing_left(tmp_path):
-    ledger = [{"body": BODY, "summary": True, "note_id": 501}, {"number": 5, "note_id": 501}]
+    ledger = [{"body": BODY, "summary": True, "note_id": 501}, {"number": 5, "note_id": 501, **STRINGS}]
     dry = await dry_run(tmp_path, (5,), ledger=ledger, event="APPROVE")
     assert (dry.event, dry.summary, dry.skipped, dry.reviews, dry.payloads) == ("APPROVE", False, 1, 0, ())
+
+
+async def test_dry_run_posts_another_finding_under_a_landed_number(tmp_path):
+    # Review now at the same head: an earlier report's #1 landed, another finding. This report's #1 still posts.
+    ledger = [{"number": 1, "note_id": 502, "path": "app/src/main/LegacySync.kt", "line": 301,
+               "title": "Cursor never closed"}]
+    dry = await dry_run(tmp_path, (1,), ledger=ledger, no_summary=True)
+    assert (dry.skipped, dry.comments, dry.reviews) == (0, 1, 1)
+    assert dry.payloads == ({"commit_id": HEAD, "event": "COMMENT", "comments": [C1]},)
+
+
+async def test_dry_run_skips_a_landed_finding_under_another_number(tmp_path):
+    # The same finding landed as #3 of an earlier report at this head: it is posted already.
+    dry = await dry_run(tmp_path, (1,), ledger=[{"number": 3, "note_id": 502, **NPE}], no_summary=True)
+    assert (dry.skipped, dry.reviews, dry.payloads) == (1, 0, ())
 
 
 @pytest.mark.parametrize("fake, why", [
@@ -332,8 +351,8 @@ async def test_confirm_posts_in_order_and_ledgers(tmp_path):
             **refs, "old_path": C2["path"], "new_path": C2["path"], "new_line": 43}}),
     ]
     assert ledger_of(values) == [
-        {"body": BODY, "summary": True, "note_id": 1001}, {"number": 5, "note_id": 1001},
-        {"number": 1, "note_id": 1002}, {"number": 2, "note_id": 1003}]
+        {"body": BODY, "summary": True, "note_id": 1001}, {"number": 5, "note_id": 1001, **STRINGS},
+        {"number": 1, "note_id": 1002, **NPE}, {"number": 2, "note_id": 1003, **RETRY}]
 
 
 async def test_confirm_stops_at_failure(tmp_path):
@@ -342,7 +361,8 @@ async def test_confirm_stops_at_failure(tmp_path):
     assert (run.timed_out, run.returncode, run.failure) == (False, 1, "GitLab 500 on unit 2")
     assert run.parsed == [(1, 3, f"{MR_URL}#note_1001")]
     assert [path for _, path, _ in fake.writes] == ["/notes", "/discussions"]  # unit 3 never tried
-    assert ledger_of(values) == [{"body": BODY, "summary": True, "note_id": 1001}, {"number": 5, "note_id": 1001}]
+    assert ledger_of(values) == [{"body": BODY, "summary": True, "note_id": 1001},
+                                 {"number": 5, "note_id": 1001, **STRINGS}]
 
 
 @pytest.mark.parametrize("fail, status, refused", [
@@ -388,6 +408,14 @@ async def test_context_line_position_has_old_line(tmp_path):
     positions = [data["position"] for _, _, data in fake.writes]
     assert [(p["new_path"], p["new_line"], p.get("old_line")) for p in positions] == [
         ("app/src/main/CartMapper.kt", 17, 15), ("app/src/main/LegacySync.kt", 300, 300)]
+
+
+def test_context_line_position_of_a_path_git_quotes_has_old_line():
+    # A tab in the file's name: the old line is read from the file's own diff, whatever its name.
+    path = "app/src/main/Cart\tMapper.kt"
+    diff = {"old_path": path, "new_path": path, "diff": FILES["app/src/main/CartMapper.kt"]}
+    refs = {"base_sha": BASE, "start_sha": START, "head_sha": HEAD}
+    assert _position({"path": path, "line": 17}, refs, diff, True)["old_line"] == 15
 
 
 async def test_renamed_file_position_has_its_old_path(tmp_path):
@@ -470,7 +498,7 @@ async def test_an_answer_not_understood_ends_the_run_with_the_unit_landed(tmp_pa
     assert (run.returncode, run.failure) == (1, "GitLab's answer on unit 1 is not understood")
     assert run.parsed == [(1, 2, MR_URL)]
     assert route.call_count == 1
-    assert ledger_of(values) == [{"number": 1, "note_id": None}]  # it landed: a run again skips it
+    assert ledger_of(values) == [{"number": 1, "note_id": None, **NPE}]  # it landed: a run again skips it
 
 
 # --- replies ---

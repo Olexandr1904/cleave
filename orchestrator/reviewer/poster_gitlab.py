@@ -5,8 +5,9 @@ It gives posting.py what the command poster parses from its tool's output. A rev
 Summary and the findings without a diff anchor), when there is one, then one diff discussion per inline item; an
 APPROVE's approval follows the last. Its dry run is a ReviewDryRun of one payload per unit, written as the reference
 tool writes them (`**<title>**`, the item's text, a moved anchor's note, the findings under their heading); its
-confirm run gives the units that landed as (i, M, url). The per-head ledger records each unit once it landed, so a
-post run again skips what it holds. The replies' dry run gives the steps, its confirm run the results.
+confirm run gives the units that landed as (i, M, url). The per-head ledger records each unit's items by path, line
+and title once it landed, so a post run again skips the findings it holds. The replies' dry run gives the steps,
+its confirm run the results.
 """
 from __future__ import annotations
 
@@ -43,10 +44,14 @@ class _Refused(Exception):
 
 @dataclass(frozen=True)
 class _Unit:
-    numbers: tuple[int, ...]  # the items it posts
+    items: tuple[ReportItem, ...]  # the items it posts
     payload: dict  # as the dry run shows it: a body note's comments are empty, an inline unit's hold one
     summary: bool = False  # a body note that carries the Summary
     context: bool = False  # an inline unit on a context line: GitLab needs its old line too
+
+    @property
+    def numbers(self) -> tuple[int, ...]:
+        return tuple(item.number for item in self.items)
 
 
 @dataclass(frozen=True)
@@ -194,8 +199,9 @@ def _refuses_the_note(e: ForgeError) -> bool:
 
 
 def _plan(values: dict[str, str], mr: dict) -> _Plan:
-    """The units the ticked report posts at the MR's head: the ledger's items skipped, the rest placed by Prepare's
-    anchor map (inline, moved within 5 lines, or in the body note)."""
+    """The units the ticked report posts at the MR's head: the items the ledger holds skipped (by path, line and
+    title: another review at this head numbers its own items), the rest placed by Prepare's anchor map (inline,
+    moved within 5 lines, or in the body note)."""
     head, event = mr.get("sha") if isinstance(mr, dict) else None, values["event"]
     if not isinstance(head, str) or not head:
         raise _Refused("GitLab's answer for the MR names no head")
@@ -204,13 +210,14 @@ def _plan(values: dict[str, str], mr: dict) -> _Plan:
     report, ticked = _ticked_report(Path(values["report"]), head)
     ledger = _read_ledger(Path(values["ledger"]))
     amap = _anchors(Path(values["job_dir"]) / ANCHORS_PREPARED)
-    posted = {entry["number"] for entry in ledger if "number" in entry}
+    posted = {(entry.get("path"), entry.get("line"), entry.get("title")) for entry in ledger if "number" in entry}
     summary = bool(report.summary) and not any(entry.get("summary") for entry in ledger)
     items = [item for item in report.items if item.number in ticked]
+    skipped = {item.number for item in items if (item.path, item.line, item.title) in posted}
     inline: list[_Unit] = []
     in_body: list[ReportItem] = []
     for item in items:
-        if item.number in posted:
+        if item.number in skipped:
             continue
         where, line = place(item.path, item.line, amap)
         if where == "body":
@@ -218,17 +225,17 @@ def _plan(values: dict[str, str], mr: dict) -> _Plan:
             continue
         comment = {"path": item.path, "line": line, "side": "RIGHT",
                    "body": _comment(item, line if where == "moved" else None)}
-        inline.append(_Unit((item.number,), {"commit_id": head, "event": event, "comments": [comment]},
+        inline.append(_Unit((item,), {"commit_id": head, "event": event, "comments": [comment]},
                             context=amap[item.path][line] == "context"))
     units = inline
     if summary or in_body:
         note = "\n\n".join([*([report.summary] if summary else []), *([_FINDINGS] if in_body else []),
                             *map(_finding, in_body)])
-        units = [_Unit(tuple(item.number for item in in_body),
+        units = [_Unit(tuple(in_body),
                        {"commit_id": head, "event": event, "comments": [], "body": note}, summary=summary), *inline]
     dry = ReviewDryRun(event=event, summary=summary,
                        items=tuple(DryItem(item.number, item.path, item.line, item.title) for item in items),
-                       head=head, skipped=sum(item.number in posted for item in items), comments=len(inline),
+                       head=head, skipped=len(skipped), comments=len(inline),
                        reviews=len(units), payloads=tuple(unit.payload for unit in units))
     return _Plan(dry, tuple(units), ledger)
 
@@ -322,14 +329,17 @@ def _position(comment: dict, refs: dict, diff: dict | None, context: bool) -> di
     position = {"base_sha": refs["base_sha"], "start_sha": refs["start_sha"], "head_sha": refs["head_sha"],
                 "position_type": "text", "old_path": (diff or {}).get("old_path") or path, "new_path": path,
                 "new_line": line}
-    if context and (old := old_line(f"+++ b/{path}\n{(diff or {}).get('diff') or ''}", path, line)) is not None:
+    # The diff is the file's own: read under a plain name, as a header with its own name may not read back.
+    if context and (old := old_line(f"+++ b/f\n{(diff or {}).get('diff') or ''}", "f", line)) is not None:
         position["old_line"] = old
     return position
 
 
 def _ledgered(unit: _Unit, note_id: object) -> list[dict]:
-    """The ledger's entries for a unit that landed as the note `note_id`: each of its items, and a body note."""
-    entries = [{"number": n, "note_id": note_id} for n in unit.numbers]
+    """The ledger's entries for a unit that landed as the note `note_id`: each of its items by number and by what
+    it is (path, line and title), and a body note."""
+    entries = [{"number": item.number, "note_id": note_id, "path": item.path, "line": item.line, "title": item.title}
+               for item in unit.items]
     if not unit.payload["comments"]:
         entries.insert(0, {"body": unit.payload["body"], "summary": unit.summary, "note_id": note_id})
     return entries

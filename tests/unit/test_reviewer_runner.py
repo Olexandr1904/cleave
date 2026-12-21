@@ -132,6 +132,7 @@ class Rig:
         self.failing, self.auth, self.events = set(), [], []
         self.outcome = SessionOutcome("ok", cost_usd=1.25, turns=42)
         self.drift, self.prepare_error, self.prepares = False, None, 0
+        self.files = None  # Prepare's own file count: GitLab's
         self.write, self.during, self.session_kw, self.paths = write_review, None, None, None
         self.runner = JobRunner(
             self.contexts, self.store, self.switches, self.failing.__contains__,
@@ -157,7 +158,7 @@ class Rig:
         if job.kind in ("address", "findings"):   # the PR's worktree, as add_worktree leaves it
             paths.worktree.mkdir(parents=True, exist_ok=True)
             (paths.worktree / ".git").write_text(f"gitdir: {job_clone_dir}/.git/worktrees/PR_1712\n")
-        return Prepared(self.pr, self.drift, job_clone)
+        return Prepared(self.pr, self.drift, job_clone, self.files)
     async def _locked_part(self):
         await asyncio.sleep(0)  # a real prepare yields: a runner that loops on a job must not starve the clock
     async def _session(self, llm, **kw):
@@ -215,6 +216,27 @@ async def test_a_pr_of_sharded_min_files_or_more_follows_the_sharded_section(tmp
     job = rig.add_job()
     await rig.runner.run_job(job)
     assert rig.session_kw["prompt"] == review_prompt(DOC, "Prepare", 1712, rig.paths, sharded_section=section)
+
+@pytest.mark.parametrize(("files", "section"), [(40, "Unattended sharded run"), (39, "")])
+async def test_an_mr_gitlab_has_not_counted_is_counted_by_prepare(tmp_path, monkeypatch, files, section):
+    # GitLab's changes_count is null until it has computed the diff: the forge's count and the board's read 0, so
+    # Prepare's own count picks the process and is the run's.
+    rig = Rig(tmp_path, monkeypatch, cfg=SHARDED)
+    rig.pr, rig.files = dataclasses.replace(PR, changed_files=0), files
+    rig.store.replace_board(SCOPE, {1712: dataclasses.replace(board_row(), changed_files=0)})
+    job = rig.add_job()
+    await rig.runner.run_job(job)
+    assert rig.session_kw["prompt"] == review_prompt(DOC, "Prepare", 1712, rig.paths, sharded_section=section)
+    assert rig.store.run(job.id).files == files
+
+async def test_a_forge_count_stays_the_runs_beside_prepares(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, monkeypatch, cfg=SHARDED)
+    rig.files = 40  # GitLab's "1000+" or a count since: the process follows Prepare's, the run keeps the board's
+    job = rig.add_job()
+    await rig.runner.run_job(job)
+    assert rig.session_kw["prompt"] == review_prompt(DOC, "Prepare", 1712, rig.paths,
+                                                     sharded_section="Unattended sharded run")
+    assert rig.store.run(job.id).files == 14
 
 async def test_head_moved_during_run_supersedes(tmp_path, monkeypatch):
     rig = Rig(tmp_path, monkeypatch)
