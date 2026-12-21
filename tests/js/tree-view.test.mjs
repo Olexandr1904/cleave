@@ -136,3 +136,11 @@ test('collapsedFor: a repo node opens its organization; any other node leaves th
   const open = new Set(['personal']);
   assert.equal(V.collapsedFor(open, POS), open, 'already open');
 });
+
+test('Settings tab only on a repo node, without a count', () => {
+  const counts = { tickets: new Map(), reviews: new Map() };
+  const repoTabs = V.tabsHtml({ org: 'o', repo: 'r' }, 'tickets', counts);
+  assert.match(repoTabs, /href="#\/config\/o\/r"[^>]*>Settings<\/a>/);
+  assert.doesNotMatch(V.tabsHtml({ org: 'o', repo: null }, 'tickets', counts), /Settings/);
+  assert.doesNotMatch(V.tabsHtml(ALL, 'tickets', counts), /Settings/);
+});

@@ -1527,3 +1527,105 @@ a.runs-title:hover { text-decoration: underline; }
   .pr-comment-text { background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 6px 8px; font-size: 12px; }
   .pr-comment-actions { display: flex; gap: 6px; }
   .pr-comment-decision { font-size: 12px; color: #3fb950; }
+
+/* A repo's Settings tab (repo-settings.js): sections of rows, the companion files, a sticky footer, the preview */
+.rs-view { max-width: 980px; padding: 20px 24px 0; }
+.rs-view code, .rs-modal code, .rs-value, .rs-text, .rs-diff, .rs-priv-values pre {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+}
+.rs-view code, .rs-modal code { font-size: 11.5px; color: #c9d1d9; }
+.rs-file { color: #8b949e; font-size: 12px; margin-bottom: 12px; }
+.rs-muted { color: #8b949e; }
+.rs-load-error { color: #f85149; }
+.rs-notice { border: 1px solid #30363d; border-radius: 6px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+.rs-notice ul { margin: 4px 0 0 18px; }
+.rs-notice-restart { border-color: #9e6a03; background: #e3b34114; color: #e3b341; }
+.rs-notice-ok { border-color: #2ea043; background: #2ea04314; color: #3fb950; }
+.rs-notice-error { border-color: #da3633; background: #f8514914; color: #f85149; }
+.rs-notice .settings-restart { margin-top: 8px; }
+.rs-section { border: 1px solid #30363d; border-radius: 8px; margin-bottom: 12px; }
+.rs-section > summary {
+  cursor: pointer; padding: 10px 14px; font-size: 14px; font-weight: 600; color: #e6edf3; background: #161b22;
+  border-radius: 8px;
+}
+.rs-section[open] > summary { border-bottom: 1px solid #30363d; border-radius: 8px 8px 0 0; }
+.rs-section-count { font-weight: 400; color: #8b949e; font-size: 12px; margin-left: 8px; }
+.rs-section-help { padding: 10px 14px 0; color: #8b949e; font-size: 12px; }
+.rs-sub {
+  padding: 14px 14px 2px; color: #8b949e; font-size: 11px; font-weight: 600; letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.rs-row, .rs-companion { padding: 10px 14px 10px 11px; border-left: 3px solid transparent; }
+.rs-row + .rs-row, .rs-row + .rs-companion, .rs-companion + .rs-companion { border-top: 1px solid #21262d; }
+.rs-row.rs-changed, .rs-companion.rs-changed { border-left-color: #1f6feb; }
+.rs-row.rs-removed { border-left-color: #da3633; }
+.rs-row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.rs-label { font-weight: 600; color: #e6edf3; font-size: 13px; }
+.rs-view code.rs-path, .rs-modal code.rs-path { color: #8b949e; }
+.rs-chip {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px; background: #21262d; color: #8b949e; max-width: 380px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rs-chip-set { background: #1f6feb33; color: #58a6ff; }
+.rs-badge { font-size: 10.5px; padding: 0 6px; border-radius: 4px; border: 1px solid #30363d; color: #8b949e; }
+.rs-badge-secret { border-color: #8957e5; color: #d2a8ff; }
+.rs-badge-host { border-color: #9e6a03; color: #e3b341; }
+.rs-badge-warn { border-color: #da3633; color: #f85149; }
+.rs-mark { font-size: 11px; color: #58a6ff; }
+.rs-removed .rs-mark { color: #f85149; }
+.rs-view .rs-link { margin-left: auto; background: none; border: none; padding: 0; color: #58a6ff; font-size: 12px; }
+.rs-view .rs-link:hover { text-decoration: underline; }
+.rs-companion-body .rs-link { margin-left: 0; }
+.rs-input, .rs-text {
+  background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 5px 8px;
+  font-size: 12.5px; font-family: inherit; width: 100%; max-width: 560px;
+}
+.rs-text { max-width: none; resize: vertical; font-size: 12px; line-height: 1.45; }
+.rs-input:focus, .rs-text:focus { outline: none; border-color: #58a6ff; }
+.rs-input:disabled, .rs-text:disabled { opacity: .45; }
+.rs-value {
+  background: #161b22; border: 1px solid #21262d; border-radius: 6px; padding: 6px 8px; font-size: 12px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto;
+}
+.rs-shell, .rs-help, .rs-note { font-size: 12px; color: #8b949e; margin-top: 4px; }
+.rs-shell code { overflow-wrap: anywhere; }
+.rs-error, .rs-problem { color: #f85149; font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
+.rs-warn { color: #e3b341; font-size: 12px; margin-top: 4px; }
+.rs-companion-body > button { margin-top: 6px; }
+.rs-footer {
+  position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 12px 0 16px;
+  margin-top: 4px; background: #0d1117; border-top: 1px solid #30363d;
+}
+.rs-count { color: #c9d1d9; font-size: 13px; }
+.rs-footer-errors { color: #f85149; font-size: 12px; }
+.rs-view .rs-primary { margin-left: auto; }
+.rs-primary { color: #58a6ff; border-color: #1f6feb; }
+.rs-view button:disabled, .rs-modal button:disabled {
+  color: #8b949e; border-color: #30363d; cursor: default; opacity: .5;
+}
+.rs-view button:focus-visible, .rs-view summary:focus-visible, .rs-modal button:focus-visible,
+.rs-modal input:focus-visible { outline: 2px solid #58a6ff; outline-offset: 2px; }
+.rs-modal { width: 860px; max-height: 88vh; overflow-y: auto; font-size: 13px; }
+.rs-modal-label { color: #8b949e; font-size: 12px; margin: 12px 0 4px; }
+.rs-modal-error { margin-top: 8px; }
+.rs-diff {
+  background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; font-size: 12px;
+  max-height: 42vh; overflow: auto; white-space: pre;
+}
+.rs-d-add { color: #3fb950; }
+.rs-d-del { color: #f85149; }
+.rs-d-hunk { color: #79c0ff; }
+.rs-d-file { color: #8b949e; font-weight: 600; }
+.rs-d-note { color: #e3b341; }
+.rs-privileged { border: 1px solid #9e6a03; background: #e3b34110; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+.rs-privileged-title { color: #e3b341; font-weight: 600; margin-bottom: 8px; }
+.rs-priv-row { margin-bottom: 10px; }
+.rs-priv-values { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; }
+.rs-priv-values pre {
+  flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; background: #0d1117; border: 1px solid #30363d;
+  border-radius: 4px; padding: 4px 6px; font-size: 11.5px;
+}
+.rs-priv-old { color: #f85149; }
+.rs-priv-new { color: #3fb950; }
+.rs-arrow { color: #8b949e; padding-top: 4px; }
+.rs-confirm { display: flex; align-items: center; gap: 6px; color: #e6edf3; margin-top: 4px; cursor: pointer; }

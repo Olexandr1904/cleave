@@ -2,7 +2,7 @@
 
 import { loadEvents, loadDaemonStatus, loadReviews, loadRuns, loadTree } from './api.js';
 import { esc, htmlChanged } from './helpers.js';
-import { routeOf } from './routes.js';
+import { routeOf, setRoutedHash } from './routes.js';
 import { renderEventsHtml } from './events.js';
 import { onReviewsRead, renderReviews, setReviewsNode } from './reviews.js';
 import { onRunsRead, renderRuns, setTicketsNode, setTicketsTree } from './runs.js';
@@ -25,12 +25,26 @@ const state = {
   timer: null,
 };
 let navLoads = 0;          // a newer read of the tree and the counts makes an older one's answer stale
+let unsavedEdits = () => false;  // a repo's Settings, once its module is loaded: whether its form holds unsaved edits
+// The number of the history entry shown, kept in each entry's state ({seq}): one more than the entry before it, so
+// that a Back or Forward the operator cancels can return by the difference.
+let entrySeq = 0;
 
 // ── Navigation ──
 
+// Number the history entry shown when it has no number yet (a new one), as the one after the entry it followed.
+function numberEntry() {
+  if (typeof history.state?.seq !== 'number') history.replaceState({ ...history.state, seq: entrySeq + 1 }, '');
+  entrySeq = history.state.seq;
+}
+
 function setHash(h) {
   state._suppressHashChange = true;
-  if (location.hash !== h) location.hash = h;
+  setRoutedHash(h);
+  if (location.hash !== h) {
+    location.hash = h;
+    numberEntry();
+  }
   setTimeout(() => { state._suppressHashChange = false; }, 0);
 }
 
@@ -74,8 +88,31 @@ function showSettings(fromHash) {
   if (!fromHash) setHash('#/settings');
 }
 
+// Settings of a repo node: the node stays selected and the tabs show, as on Tickets and Reviews. Auto-refresh is off
+// while it is shown, so the form is never redrawn under the operator's edits.
+function showRepoSettings(node, fromHash) {
+  state.view = 'config';
+  state.node = node;
+  saveCollapsed(collapsedFor(state.collapsed, node));
+  document.getElementById('toolbar-eventlog-controls').style.display = 'none';
+  updateActiveNav(null);
+  paintNav();
+  stopAutoRefresh();
+  loadView();
+  import('./repo-settings.js').then(({ renderRepoSettings, hasUnsavedEdits }) => {
+    unsavedEdits = hasUnsavedEdits;
+    renderRepoSettings(node);
+  });
+  if (!fromHash) setHash(nodeHash('config', node));
+}
+
+// Leaving a repo's Settings with unsaved edits asks first. True: go on.
+function mayLeave() {
+  return state.view !== 'config' || !unsavedEdits() || confirm('Discard unsaved changes?');
+}
+
 // Load the current view, with the tree and both tabs' counts; "Updated hh:mm:ss" beside Auto (30s) says when it last
-// loaded. Settings has no data to reload but the tree's: no time.
+// loaded. Settings, global and a repo's, has no data to reload but the tree's: no time.
 async function loadView() {
   const updated = document.getElementById('last-updated');
   let view;
@@ -87,12 +124,22 @@ async function loadView() {
   updated.textContent = `Updated ${new Date().toLocaleTimeString('en-GB', { hour12: false })}`;
 }
 
-// The view and the node the hash names: #/tickets[/<org>[/<repo>]], #/reviews[/<org>[/<repo>]]. A node the tree does
-// not have is All; a hash of no view opens Tickets of All and is replaced by #/tickets.
+// The view and the node the hash names: #/tickets[/<org>[/<repo>]], #/reviews[/<org>[/<repo>]], a repo's Settings
+// #/config/<org>/<repo>, #/eventlog, #/settings. A node the tree does not have is All; a hash of no view opens Tickets
+// of All and is replaced by #/tickets. A #/config hash of no repo opens Tickets of its node, under a #/tickets hash once
+// the tree is read (until then the hash is kept, for loadNav to route again).
 function routeFromHash() {
+  setRoutedHash(location.hash);
   const { view, arg } = routeOf(location.hash);
   if (view === 'eventlog') showEventLog(true);
   else if (view === 'settings') showSettings(true);
+  else if (view === 'config') {
+    const node = nodeOf(arg, state.tree);
+    if (node.repo) showRepoSettings(node, true);
+    // Not a repo node: Tickets of it, and the hash says so. While the tree is unread the hash is kept, for loadNav
+    // to route again once the tree arrives.
+    else showNodeView('tickets', node, !state.tree);
+  }
   else showNodeView(view, nodeOf(arg, state.tree), new RegExp(`^#/${view}(/|$)`).test(location.hash));
 }
 
@@ -128,9 +175,9 @@ function redraw(el, html) {
 }
 
 // The header, the tabs and the tree as the view, the node and the counts are now. The rows lead to the last tab;
-// Event Log and Settings name themselves, show no tabs and mark no row.
+// Event Log and Settings name themselves, show no tabs and mark no row; a repo's Settings is on its node.
 function paintNav() {
-  const onNode = state.view === 'tickets' || state.view === 'reviews';
+  const onNode = state.view === 'tickets' || state.view === 'reviews' || state.view === 'config';
   if (onNode) document.getElementById('view-title').textContent = nodeTitle(state.tree, state.node);
   const tabs = document.getElementById('view-tabs');
   tabs.hidden = !onNode;
@@ -168,7 +215,9 @@ async function loadNav() {
   const first = tree && !state.tree;
   if (tree) setTree(tree);
   // The first tree read after a failed one: the hash may name a node only now found.
-  if (first && own && nodeKey(nodeOf(routeOf(location.hash).arg, tree)) !== nodeKey(state.node)) {
+  const route = routeOf(location.hash);
+  const configPending = route.view === 'config' && state.view !== 'config';
+  if (first && own && (configPending || nodeKey(nodeOf(route.arg, tree)) !== nodeKey(state.node))) {
     routeFromHash();
     return;
   }
@@ -290,6 +339,11 @@ function stopAutoRefresh() {
   if (state.timer) { clearInterval(state.timer); state.timer = null; }
 }
 
+// Auto-refresh resumes unless the view is a form: the global Settings and a repo's, which it would redraw under edits.
+function resumeAutoRefresh() {
+  if (state.view !== 'settings' && state.view !== 'config') scheduleAutoRefresh();
+}
+
 function scheduleAutoRefresh() {
   stopAutoRefresh();
   const cb = document.getElementById('auto-refresh-cb');
@@ -303,9 +357,12 @@ function scheduleAutoRefresh() {
 
 // ── Init ──
 async function init() {
+  // The entry shown is numbered first, before any click or hash change can add one (a reload keeps its number).
+  entrySeq = typeof history.state?.seq === 'number' ? history.state.seq : 0;
+  numberEntry();
   // Bind nav
-  document.getElementById('nav-eventlog').addEventListener('click', () => showEventLog());
-  document.getElementById('nav-settings').addEventListener('click', () => showSettings());
+  document.getElementById('nav-eventlog').addEventListener('click', () => mayLeave() && showEventLog());
+  document.getElementById('nav-settings').addEventListener('click', () => mayLeave() && showSettings());
   document.getElementById('tree').addEventListener('click', onTreeClick);
 
   // Bind filter
@@ -332,12 +389,23 @@ async function init() {
 
   // Bind auto-refresh toggle
   document.getElementById('auto-refresh-cb').addEventListener('change', () => {
-    if (state.view !== 'settings') scheduleAutoRefresh();
+    resumeAutoRefresh();
   });
 
   // Hash routing — survives page refresh
-  window.addEventListener('hashchange', () => {
+  window.addEventListener('hashchange', e => {
     if (state._suppressHashChange) return;
+    const seq = history.state?.seq;
+    if (seq === entrySeq) return;  // back on the form's entry, after a cancelled Back or Forward
+    if (!mayLeave()) {  // the form stays, with its edits, and so does the history
+      if (typeof seq === 'number') {
+        history.go(entrySeq - seq);  // a Back or Forward: return to the form's entry
+      } else {  // a new entry (a link, a typed hash): it shows the form's hash, and its number, instead
+        history.replaceState({ ...history.state, seq: entrySeq }, '', new URL(e.oldURL).hash);
+      }
+      return;
+    }
+    numberEntry();
     routeFromHash();
   });
 
@@ -352,7 +420,7 @@ async function init() {
   setTree(await loadTree().catch(() => null));
   routeFromHash();
   await updateDaemonStatus();
-  scheduleAutoRefresh();
+  resumeAutoRefresh();
 }
 
 init();
