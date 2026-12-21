@@ -1077,6 +1077,33 @@ def test_the_dashboard_tree_marks_the_repos_this_start_serves(tmp_path, monkeypa
     ]}]}
 
 
+def test_the_dashboard_serves_the_settings_of_each_loaded_repo(tmp_path, monkeypatch):
+    """The repo settings routes read the live projects and the config dir the daemon started with."""
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    import dashboard.web as web_module
+
+    apps: list[dict] = []
+
+    class NoServer:
+        def __init__(self, config):
+            self.should_exit = False
+
+        async def serve(self):
+            return None
+
+    monkeypatch.setattr(web_module, "create_app", lambda *args, **kwargs: apps.append(kwargs) or object())
+    monkeypatch.setattr(uvicorn, "Server", NoServer)
+    _run_main(tmp_path, monkeypatch, flow="skill", dashboard=True)
+    [kwargs] = apps
+    client = TestClient(Starlette(routes=kwargs["repo_settings_routes"]))
+    r = client.get("/api/repo-settings/acme/app")
+    assert r.status_code == 200 and r.json()["file"] == "projects/acme/repos/app.yaml"
+    assert r.json()["values"]["vcs.github.token"] == "${ACME_GITHUB_TOKEN}"
+
+
 @pytest.mark.parametrize("module", ["orchestrator.orchestrator", "workspace.workspace_manager",
                                     "orchestrator.workflow_router", "orchestrator.agent_failure_summarizer",
                                     "orchestrator.ticket_announce"])

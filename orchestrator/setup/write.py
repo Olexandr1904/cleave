@@ -40,7 +40,8 @@ from integrations.config.setup_files import (
 from orchestrator.setup.record import SetupRecord
 
 STAGING = ".setup-staging"
-_NOT_COPIED = (STAGING, ".backups")
+SETTINGS_STAGING = ".settings-staging"   # the repo Settings tab's (dashboard/repo_settings.py)
+_NOT_COPIED = (STAGING, ".backups", SETTINGS_STAGING)
 _GLOBAL_BOT_TOKEN = "TELEGRAM_BOT_TOKEN"
 
 

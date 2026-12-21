@@ -57,6 +57,7 @@ def create_app(
     open_runs: Callable[[], list] | None = None,
     setup: Any | None = None,
     restart_routes: list | None = None,
+    repo_settings_routes: list | None = None,
     tree: Callable[[], dict] | None = None,
 ) -> Starlette:
     """Create the Starlette dashboard application."""
@@ -207,6 +208,9 @@ def create_app(
 
     if restart_routes is not None:
         routes.extend(restart_routes)
+
+    if repo_settings_routes is not None:
+        routes.extend(repo_settings_routes)
 
     static_dir = str(Path(__file__).parent / "static")
     guard = Middleware(GuardMiddleware, allowed_networks=allowed_networks, allowed_hosts=allowed_hosts)
