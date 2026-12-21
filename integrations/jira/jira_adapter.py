@@ -283,20 +283,7 @@ class JiraAdapter(TrackerInterface):
         await self._request(
             "POST",
             f"/issue/{ticket_id}/comment",
-            json={
-                "body": {
-                    "type": "doc",
-                    "version": 1,
-                    "content": [
-                        {
-                            "type": "paragraph",
-                            "content": [
-                                {"type": "text", "text": comment}
-                            ],
-                        }
-                    ],
-                }
-            },
+            json={"body": {"type": "doc", "version": 1, "content": _adf_paragraphs(comment)}},
         )
         logger.info("Added comment to %s", ticket_id)
 
@@ -392,6 +379,27 @@ def _jira_errors(response: httpx.Response) -> str:
         return ""
     said = list(body.get("errorMessages") or []) + list((body.get("errors") or {}).values())
     return " ".join(str(s) for s in said)
+
+
+def _adf_paragraphs(text: str) -> list[dict]:
+    """ADF paragraphs for plain text: Jira shows a "\\n" inside a text node as a space. A blank line (or a run of
+    them) ends a paragraph; the lines of one paragraph are joined by hard breaks. Markdown marks stay as typed."""
+    paragraphs: list[list[str]] = [[]]
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if line.strip():
+            paragraphs[-1].append(line)
+        elif paragraphs[-1]:
+            paragraphs.append([])
+    content = []
+    for lines in filter(None, paragraphs):
+        nodes: list[dict] = []
+        for line in lines:
+            if nodes:
+                nodes.append({"type": "hardBreak"})
+            nodes.append({"type": "text", "text": line})
+        content.append({"type": "paragraph", "content": nodes})
+    # ADF refuses an empty text node; a paragraph with no content is valid.
+    return content or [{"type": "paragraph", "content": []}]
 
 
 def _extract_adf_text(adf: dict) -> str:

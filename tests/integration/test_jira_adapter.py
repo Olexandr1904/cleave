@@ -278,6 +278,56 @@ class TestJiraComment:
 
         await adapter.add_comment("TEST-123", "Pipeline started")
 
+    @staticmethod
+    async def _posted(adapter, comment: str) -> dict:
+        """The ADF body add_comment sends for `comment`."""
+        with respx.mock:
+            route = respx.post(
+                "https://test.atlassian.net/rest/api/3/issue/TEST-123/comment",
+            ).mock(return_value=httpx.Response(201, json={"id": "1"}))
+            await adapter.add_comment("TEST-123", comment)
+        return json.loads(route.calls[0].request.content)["body"]
+
+    async def test_add_comment_one_line_is_one_text(self, adapter):
+        body = await self._posted(adapter, "Pipeline started")
+        assert body == {"type": "doc", "version": 1, "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "Pipeline started"}]},
+        ]}
+
+    async def test_add_comment_blank_line_starts_a_paragraph(self, adapter):
+        # Jira shows a "\n" inside a text node as a space: the note after "PR opened" ran on in one line.
+        body = await self._posted(adapter, "PR opened: https://x/pr/1\n\nFirst line\nSecond line")
+        assert body["content"] == [
+            {"type": "paragraph", "content": [{"type": "text", "text": "PR opened: https://x/pr/1"}]},
+            {"type": "paragraph", "content": [
+                {"type": "text", "text": "First line"},
+                {"type": "hardBreak"},
+                {"type": "text", "text": "Second line"},
+            ]},
+        ]
+
+    async def test_add_comment_normalises_breaks_and_blank_runs(self, adapter):
+        body = await self._posted(adapter, "\r\n  \nA\r\nB\r\n\r\n \t \n\nC\n\n")
+        assert body["content"] == [
+            {"type": "paragraph", "content": [
+                {"type": "text", "text": "A"}, {"type": "hardBreak"}, {"type": "text", "text": "B"},
+            ]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "C"}]},
+        ]
+
+    async def test_add_comment_only_whitespace(self, adapter):
+        # ADF refuses an empty text node; a paragraph with no content is valid.
+        body = await self._posted(adapter, " \n\n ")
+        assert body["content"] == [{"type": "paragraph", "content": []}]
+
+    async def test_add_comment_reads_back_with_its_prefix(self, adapter):
+        # Intake and base rules know Cleave's own comment by its first words (PR_COMMENTS).
+        from integrations.jira.jira_adapter import _extract_adf_text
+        body = await self._posted(adapter, "PR opened: https://x/pr/1\n\nFirst line\nSecond line")
+        text = _extract_adf_text(body)
+        assert text == "PR opened: https://x/pr/1\nFirst line\nSecond line"
+        assert text.startswith("PR opened: ")
+
 
 class TestJiraRetry:
     @respx.mock
