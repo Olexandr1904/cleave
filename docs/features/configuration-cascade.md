@@ -56,6 +56,11 @@
 | 2026-12-10 | A behaviour change for a hand-written `project.yaml`: a `vcs` or `ci` block there, which the loader ignored before, is now read. Its allowed keys are inherited by every repo of the project (a repo's own value wins), and a key that belongs to a repo (`vcs.gitlab.project_id`, `ci.jenkins.job_key`, …) stops the config from loading with a `ConfigError`. A project.yaml with neither block loads as before. |
 | 2026-12-11 | `git.cleave_attribution`, one switch for Cleave's traces in commits, settable in `global.yaml`, `project.yaml` and a repo's YAML (section below). A config without the key loads as before. |
 | 2026-12-11 | The host rule reads hosts with `config/url_host.py`'s `url_host`: a host that cannot be read safely (an empty URL, a bad port or bracket, a password with an unencoded `/`, `?` or `#`) matches none and is a `ConfigError`, never a `ValueError` or a piece of the password in the message. A repo that sets a `vcs`/`ci` key itself (its token as a literal, say) no longer has the organization's variable named for that key in its `env_refs`, so the credential checks do not name its own token by the organization's variable. |
+| 2026-12-18 | A repo's YAML and companion files can be edited from the dashboard's Settings tab (section below). The loader is unchanged. |
+
+## Repo-level edits from the dashboard (2026-12-18)
+
+A repo's own YAML can be edited from its Settings tab on the dashboard ([Repo settings](../dashboard.md#repo-settings)). The page changes only the repo's file, never `project.yaml` or `global.yaml`, so the cascade above is untouched. The daemon loads the YAML once at start: a saved YAML change takes effect after a restart, which the page offers. The companion files (`<repo>.review.md`, `<repo>.address.md`, `<repo>.environment.md`) are read at each job, so their edits apply from the next job. Privileged keys need a confirmation and are logged; a secret stays a `${VAR}` reference; and the strict line-preserving editor refuses what it cannot edit exactly (`edit this key in the file by hand`).
 
 ## Organization-level `vcs` and `ci` (2026-12-10)
 
