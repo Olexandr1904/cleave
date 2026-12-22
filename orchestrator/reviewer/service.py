@@ -323,6 +323,8 @@ class ReviewerService:
         self._merged: dict[str, dict[int, datetime]] = {}
         self._reran: dict[str, set[str]] = {}  # per repo, the empty commits Re-run CI pushed: never offered on them
         self._rerunning: set[tuple[str, int]] = set()  # the GitLab MRs whose Re-run CI GitLab has not answered yet
+        # Per GitLab MR, the Re-run CI starts so far: a poll drops a no_checks it read before one (_poll).
+        self._reruns: dict[tuple[str, int], int] = {}
 
     async def run(self, stop: asyncio.Event) -> None:
         """Poll every due repo, then wait until the next one is due (at most 60 s) or `stop`."""
@@ -437,6 +439,7 @@ class ReviewerService:
 
         previous = self._store.board(scope)
         update = build_board(snapshot, details, reviewed, previous, stamp)
+        reruns = {number: self._reruns.get((scope, number), 0) for number in update.rows}
         for number, row in update.rows.items():
             if _rerun_turn(ctx) in row.my_actions:
                 row.no_checks = await self._no_checks(ctx, row)
@@ -461,6 +464,9 @@ class ReviewerService:
             changed.append((by_id[job_id], job_state))
         for number, kind, head, key in plan.queue:
             changed.append((self._store.add_job(scope, number, kind, head, key, stamp), "queued"))
+        for number, row in update.rows.items():  # a Re-run CI started since its no_checks was read: that read is stale
+            if self._reruns.get((scope, number), 0) != reruns[number]:
+                row.no_checks = False
         self._store.replace_board(scope, update.rows)
         status, reason = ("ok", "") if doc_ok else ("doc_missing", f"{doc} not on {base}")
         # The poll's last store write. A failure before it is recorded from the state as loaded,
@@ -876,7 +882,9 @@ class ReviewerService:
 
     def _clear_no_checks(self, scope: str, number: int) -> None:
         """CI started again: the stored row no longer offers Re-run CI, so a second press before the next poll (which
-        reads the pipeline again) is refused rather than starting a second pipeline."""
+        reads the pipeline again) is refused rather than starting a second pipeline. A poll under way drops the
+        no_checks it read before (`_reruns`)."""
+        self._reruns[(scope, number)] = self._reruns.get((scope, number), 0) + 1
         board = self._store.board(scope)
         if number in board:
             board[number].no_checks = False

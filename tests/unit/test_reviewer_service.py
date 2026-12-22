@@ -2159,6 +2159,44 @@ async def test_gitlab_rerun_ci_that_started_nothing_may_be_pressed_again(tmp_pat
     assert forge.calls == [("rerun_ci", 1, A)] * 2
 
 
+class HeldGitLabMovesForge(GitLabMovesForge):
+    """Once `held` is armed, the second merge state a poll reads waits for `held` (`reading` set meanwhile)."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.held, self.reading, self.polled = None, asyncio.Event(), []
+    async def merge_state(self, n):
+        if self.held is not None:
+            self.polled.append(n)
+            if len(self.polled) == 2:
+                self.reading.set()
+                await self.held.wait()
+        return await super().merge_state(n)
+
+
+async def test_gitlab_poll_that_read_an_mr_before_its_rerun_ci_does_not_offer_it_again(tmp_path):
+    # A poll reads MR A's pipeline (failed: Re-run CI applies), then waits on MR B's; Re-run CI of A starts its
+    # pipeline meanwhile. The poll's read of A predates it: the board must not offer Re-run CI of A again.
+    forge = HeldGitLabMovesForge({1: det(1, author="octo", requested=()), 2: det(2, author="octo", requested=())},
+                                 state=PIPELINE_FAILED)
+    turns = [Turn("octo", "fix_checks")]
+    c = ctx(tmp_path, FakeReadiness(snap(spr(1, turns, author="octo"), spr(2, turns, author="octo"))), forge)
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    assert {n: row.no_checks for n, row in rig.store.board("acme/app").items()} == {1: True, 2: True}
+    forge.held = asyncio.Event()
+    poll = asyncio.ensure_future(rig.service.poll(c))
+    await asyncio.wait_for(forge.reading.wait(), 5)
+    first, second = forge.polled
+    assert await rig.service.pr_move("acme/app", first, "rerun_ci", head=A[:9]) == (
+        "done", "Retried the failed jobs of pipeline 31.")
+    forge.held.set()
+    await asyncio.wait_for(poll, 5)
+    assert {n: row.no_checks for n, row in rig.store.board("acme/app").items()} == {first: False, second: True}
+    assert await rig.service.pr_move("acme/app", first, "rerun_ci", head=A[:9]) == (
+        "refused", f"The board no longer shows this move for !{first}: refresh it.")
+    assert forge.calls == [("rerun_ci", first, A)]
+
+
 async def test_gitlab_move_refused_when_token_failing(tmp_path):
     failing = set()
     rig, _, forge = await moves_rig(tmp_path, Turn("octo", "fix_checks"), state=PIPELINE_FAILED, failing=failing,
