@@ -217,10 +217,11 @@ def left_out_line(number: int, why: str, url: str) -> str:
 
 def partial_line(number: int, head: str, landed_batches: Sequence[tuple[int, str]], total: int,
                  landed: Sequence[int], missing: Sequence[int], why: str, retry: str,
-                 unconfirmed: Sequence[int] = (), refused: Sequence[int] = ()) -> str:
+                 unconfirmed: Sequence[int] = (), refused: Sequence[int] = (), unanswered: Sequence[int] = ()) -> str:
     """`retry` is the reply that posts the rest, "" when nothing is left to post; `unconfirmed` the batches the
     tool reports posted that GitHub does not show; `refused` the numbers whose note GitLab refused for what it is,
-    which `retry` leaves out. On GitLab a batch is a note."""
+    and `unanswered` those whose note GitLab did not answer (it may still land), which `retry` leaves out. On
+    GitLab a batch is a note."""
     batches = ", ".join(str(i) for i, _ in landed_batches)
     urls = " ".join(url for _, url in landed_batches)
     none = tr("none")
@@ -235,6 +236,10 @@ def partial_line(number: int, head: str, landed_batches: Sequence[tuple[int, str
                              " {forge}.", batches=others, forge=forge_name())
         if refused:
             text += " " + _refused_note(refused)
+        if unanswered:
+            text += " " + tr("{forge} did not answer the note of {numbers}, which may still land, so Cleave does not"
+                             " try it again: check the PR on {forge} before you post it yourself.",
+                             numbers=_spaced(unanswered), forge=forge_name())
     else:
         text = tr("Partly posted on {ref} at {head}: batch {batches} of {total} landed ({urls});"
                   " landed {landed}; not landed {missing} — {why}.", **values)

@@ -112,7 +112,7 @@ class GitLabPoster:
                 # An inline note GitLab refuses for what it is would be refused again: posting's retry leaves its
                 # item out.
                 refused = unit.numbers if unit.payload["comments"] and _refuses_the_note(e) else ()
-                return _ended(f"{e} on unit {i}", landed, refused)
+                return _ended(f"{e} on unit {i}", landed, refused, unanswered=e.unavailable)
             ledger += _ledgered(unit, note_id)
             landed.append((i, len(plan.units), _note_url(url, note_id)))
             if (why := _write_ledger(ledger_path, ledger)) is not None:
@@ -123,7 +123,7 @@ class GitLabPoster:
             try:
                 await self._reader.approve(number, head)
             except ForgeError as e:
-                return _ended(f"{e} on the approval", landed)
+                return _ended(f"{e} on the approval", landed, unanswered=e.unavailable)
             if (why := _write_ledger(ledger_path, [*ledger, {"approval": head}])) is not None:
                 return _ended(why, landed)
         return _ended("", landed)
@@ -150,7 +150,7 @@ class GitLabPoster:
                     await self._reader.resolve(number, discussion_id)
                     results.append({"n": step["n"], "resolved": True})
             except ForgeError as e:
-                return _ended(f"{e} on the {step['step']} for #{step['n']}", results)
+                return _ended(f"{e} on the {step['step']} for #{step['n']}", results, unanswered=e.unavailable)
         return _ended("", results)
 
     async def _steps(self, number: int, plan_path: Path) -> list[tuple[str, dict]]:
@@ -185,11 +185,12 @@ class GitLabPoster:
         return steps
 
 
-def _ended(why: str, parsed: Any, refused: tuple[int, ...] = ()) -> PosterRun:
+def _ended(why: str, parsed: Any, refused: tuple[int, ...] = (), *, unanswered: bool = False) -> PosterRun:
     """A run that ended well (`why` "") or stopped on `why`; `parsed`: what it plans, or what landed; `refused`: the
-    items of the unit GitLab refused."""
+    items of the unit GitLab refused; `unanswered`: it stopped on a write GitLab did not answer (ForgeError's
+    unavailable: no answer, a 5xx), which may have landed."""
     return PosterRun(timed_out=False, returncode=1 if why else 0, failure=why, dry_failure=why, parsed=parsed,
-                     unknown="", refused=refused)
+                     unknown="", refused=refused, unanswered=unanswered)
 
 
 def _refuses_the_note(e: ForgeError) -> bool:

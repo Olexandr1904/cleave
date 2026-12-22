@@ -213,7 +213,9 @@ number, path, line and title with its note id, the body note and the approval. A
 line and title it holds (another review at the head numbers its own items from 1), so a partial post is finished
 by posting again. A diff note GitLab refuses for what it is (a 4xx other than 401, 403 and 429: a position
 it cannot place, say) would be refused again: the answer says GitLab refused it and leaves its number out of the
-retry it offers, a partial post's and a "Not posted" one's alike (the refused note was the run's first).
+retry it offers, a partial post's and a "Not posted" one's alike (the refused note was the run's first). A note
+GitLab did not answer (no answer, a 5xx) may still land, and the ledger does not hold it: when GitLab does not show
+it, the answer is never "Not posted" and no retry it offers names it.
 
 **Post-conditions.** The reader answers "what did the operator post on this PR at this head since T": GitHub from
 its reviews (today's `_verify`, moved behind the seam), GitLab from the discussions and the approvals. On GitLab the

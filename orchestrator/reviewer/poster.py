@@ -23,7 +23,8 @@ class PosterRun:
     """One poster run, parsed. `failure` and `dry_failure` are the two texts for a run that did not end well
     ("" when it ended well); `parsed` is a ReviewDryRun, the confirm batches (n of m, url), the replies steps or
     results, or None; `unknown` says why the output was not understood ("" otherwise); `refused`: the items of a
-    unit the forge refused for what it is, which a retry would not land either (GitLab's poster; a command's never
+    unit the forge refused for what it is, which a retry would not land either; `unanswered`: the run stopped on a
+    write the forge did not answer, which may have landed (both from GitLab's poster alone: a command's run never
     says)."""
 
     timed_out: bool
@@ -33,6 +34,7 @@ class PosterRun:
     parsed: Any
     unknown: str
     refused: tuple[int, ...] = ()
+    unanswered: bool = False
 
 
 class Poster(Protocol):

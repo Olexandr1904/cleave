@@ -180,6 +180,10 @@ TEXTS: dict[str, str] = {
     "{forge} refused the note of {numbers}, so Cleave does not try it again: post it on {forge} yourself.":
         "{forge} відхилив коментар {numbers}, тож Cleave не пробуватиме його знову: опублікуйте його на {forge}"
         " самі.",
+    "{forge} did not answer the note of {numbers}, which may still land, so Cleave does not try it again: check the"
+    " PR on {forge} before you post it yourself.":
+        "{forge} не відповів на коментар {numbers}, який ще може з'явитися, тож Cleave не пробуватиме його знову:"
+        " перевірте PR на {forge}, перш ніж публікувати його самі.",
     "Posting on {ref} ran, but {forge} does not show it as planned ({why}). Check the PR on {forge} before posting"
     " again: {url}":
         "Публікацію в {ref} виконано, але {forge} показує її не так, як планувалося ({why}). Перевірте PR на"
