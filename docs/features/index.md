@@ -15,5 +15,5 @@
 | 14 | [CLI Entry Point](cli-entry-point.md) | Implemented | CLI argument parsing, startup diagnostics, and version logging |
 | 15 | [Project Setup Agent (Atlas)](project-setup-agent.md) | Implemented | BMAD-style agent that onboards new projects with guided Q&A, credential validation, and YAML config generation; production atlas wired into dashboard |
 | 20 | [Multi-Stack Support](multi-stack-support.md) | Dropped | Planned against the staged orchestrator's Gradle recovery, which is deleted with the staged flow; the skill flow runs each repo's own gate commands |
-| 23 | [Organizations](organizations.md) | Implemented | A project is an organization: forge and CI credentials given once in `project.yaml`, a label-free mode for Jira (no label written, tickets taken from To do), and a dashboard tree of organizations and repos |
+| 23 | [Organizations](organizations.md) | Implemented | A project is an organization: forge and CI credentials given once in `project.yaml`, a label-free mode for Jira (no label written, tickets taken from Unsorted), and a dashboard tree of organizations and repos |
 

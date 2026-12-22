@@ -5,7 +5,7 @@
 // switch panel and the credentials that need attention, as the Board had them. The board shows the tree's selected
 // node (tree-view.js): its run cards and its organization's To do lists.
 
-import { loadRun, loadRuns, runAct, takeAssigned, takeTickets } from './api.js';
+import { hideAssigned, loadRun, loadRuns, runAct, takeAssigned, takeTickets, unhideAssigned } from './api.js';
 import { showConfirmDialog } from './actions.js';
 import { esc } from './helpers.js';
 import { renderHealthStrip } from './health-strip.js';
@@ -13,8 +13,10 @@ import { renderSwitchPanel } from './switches.js';
 import { inNode, nodeKey, nodeTitle } from './tree.js';
 import { scopedIn, todoIn, todoPick } from './tree-view.js';
 import {
-  COLUMNS, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, nextDraft, panelHtml, replyVersion,
-  resultLineHtml, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine, todoWithAnswered,
+  COLUMNS, asAnswered, boardColumns, cardHtml, caretAfter, draftAfterAnswer, dropConfirm, hiddenHtml, hiddenWithAnswered,
+  moveConfirm,
+  nextDraft, panelHtml, replyVersion, resultLineHtml, staleTodo, takeAnswerHtml, takeKeys, todoCardHtml, todoReadLine,
+  todoWithAnswered, unsortConfirm,
 } from './runs-board.js';
 
 const VIEW_HTML = `<div class="reviews-view runs-view">
@@ -44,7 +46,11 @@ let onRead = () => {};   // app.js's: told each /api/runs answer the board is dr
 let cards = [];          // the last /api/runs answer's cards
 let todo = [];           // its To do lists, per project; none: the daemon has no To do column
 const todoRepos = new Map();  // by To do card id: the repo chosen on it, kept across redraws
+const moveRepos = new Map();  // by run id: the move target chosen on its card, kept across redraws
+const hiddenOpen = new Set();  // the projects whose Hidden section is open
 const todoAnswered = new Map();  // by To do card id: a pressed card, kept with its answer (todoWithAnswered)
+const hiddenAnswered = new Map();  // by To do card id: an unhidden ticket, kept in Hidden with its answer
+const todoReads = new Map();  // by To do card id: {project, read_at} of the list its press was made on (staleTodo)
 let available = true;    // false when the daemon has no skill flow (a 404)
 let takeOn = false;      // the overview's `take`: the field under the board is drawn
 let readFailed = false;  // the last /api/runs read failed: a local repaint keeps its error, a good read clears it
@@ -130,13 +136,15 @@ function todoHtml(lists, now) {
     })).join('');
     return `${several ? `<h4 class="runs-todo-project">${esc(nodeTitle(tree, { org: p.project, repo: null }))}</h4>` : ''}${
       line ? `<div class="reviews-col-empty runs-todo-read">${esc(line)}</div>` : ''}${
-      cardsHtml || '<div class="reviews-col-empty">Nothing assigned to you</div>'}`;
+      cardsHtml || '<div class="reviews-col-empty">Nothing assigned to you</div>'}${
+      hiddenHtml(p.project, hiddenWithAnswered(p.project, p.read_at, p.hidden || [], hiddenAnswered), hiddenOpen.has(p.project),
+        results)}`;
   }).join('');
 }
 
 function boardHtml(now) {
   const cols = boardColumns(scopedIn(cards, node));
-  const card = c => cardHtml(c, { now, result: shownResult(c.id) });
+  const card = c => cardHtml(c, { now, result: shownResult(c.id), repo: moveRepos.get(c.id) });
   const lists = todoIn(todo, node);
   const todoCount = lists.reduce((n, p) => n + p.cards.length, 0);   // the listed ones, not the answered
   // The To do column shows only on a daemon that reads it (a served repo on skill), for a node with a list.
@@ -151,7 +159,7 @@ function boardHtml(now) {
 // The buttons of a card whose press waits stay disabled, the panel's too.
 function lockRunning(el) {
   el.querySelectorAll('[data-run-act]').forEach(btn => { if (running.has(btn.dataset.runId)) btn.disabled = true; });
-  el.querySelectorAll('[data-todo-take]').forEach(btn => {
+  el.querySelectorAll('[data-todo-take], [data-todo-hide], [data-todo-unhide]').forEach(btn => {
     if (running.has(todoId(btn.dataset.project, btn.dataset.key))) btn.disabled = true;
   });
   if (running.has(openId)) el.querySelectorAll('[data-run-reply] textarea, [data-run-reply] button').forEach(x => { x.disabled = true; });
@@ -223,7 +231,7 @@ async function paintPanel(view) {
   redraw(panel, error
     ? `${BACK}${result ? `<div class="review-sec">${resultLineHtml(result)}</div>` : ''}<div class="review-sec"><div
       class="reviews-error">Error: ${esc(error.message || String(error))}</div></div>`
-    : panelHtml(detail, { now: Date.now(), result, draft }));
+    : panelHtml(detail, { now: Date.now(), result, draft, repo: moveRepos.get(id) }));
   lockRunning(panel);
 }
 
@@ -270,23 +278,28 @@ function start(view, id) {
 }
 
 // The press on `id` answered: its result on the card (the first line) and in the panel (all of it); then the board
-// reloads. A Tickets view showing now is repainted, a new one too if the operator left and came back meanwhile.
+// reloads. A Tickets view showing now is repainted, a new one too if the operator left and came back meanwhile. A To
+// do press is held from now by the list known now (asAnswered).
 async function finish(id, shown) {
   running.delete(id);
   refusedBusy.delete(id);
   results.set(id, shown);
+  for (const kept of [todoReads, todoAnswered, hiddenAnswered]) {
+    if (kept.has(id)) kept.set(id, asAnswered(kept.get(id), todo));
+  }
   const view = document.getElementById('content')?.querySelector('.runs-view');
   if (!view) return;
   paintNow(view, id);
   await renderRuns();
 }
 
-// Approve, Drop, Close or a reply, with the version of the card that was pressed.
-async function press(view, id, what, version, text) {
+// Approve, Drop, Close, Back to Unsorted, Move or a reply, with the version of the card that was pressed. `extra`: the
+// reply's `text`, or the move's `repo`.
+async function press(view, id, what, version, extra = {}) {
   if (!start(view, id)) return;
   let shown, cardVersion;
   try {
-    const answer = await runAct(text == null ? { id, what, version } : { id, what, version, text });
+    const answer = await runAct({ id, what, version, ...extra });
     shown = { state: answer.state, text: answer.text };
     cardVersion = answer.card?.version;
     // The run as it is now: a refused press redraws its card at once (the reload follows).
@@ -326,9 +339,17 @@ function onAct(view, btn) {
     return;
   }
   const version = btn.dataset.version;
-  if (what === 'drop') {
-    // Every Drop asks first, from the pressed button alone: the list's copy of the card may be older than the panel's.
-    showConfirmDialog(dropConfirm(btn.dataset.ticket), '', 'Drop', () => press(view, id, what, version));
+  const { ticket, repo } = btn.dataset;
+  // Drop, Back to Unsorted and Move ask first, from the pressed button alone: the list's copy of the card may be older
+  // than the panel's.
+  const asks = {
+    drop: [dropConfirm(ticket), 'Drop', {}],
+    unsort: [unsortConfirm(ticket), 'Back to Unsorted', {}],
+    move: [moveConfirm(ticket, repo), 'Move', { repo }],
+  }[what];
+  if (asks) {
+    const [title, label, extra] = asks;
+    showConfirmDialog(title, '', label, () => press(view, id, what, version, extra));
     // The dialog takes the focus: Enter on the button behind it would open a second one.
     document.querySelector('.dialog-overlay #dlg-cancel')?.focus();
   } else {
@@ -346,7 +367,7 @@ function onReply(view, form) {
     paintNow(view, id);
     return;
   }
-  press(view, id, 'reply', replyVersion(draft, form.dataset.version), text);
+  press(view, id, 'reply', replyVersion(draft, form.dataset.version), { text });
 }
 
 // The field under the board: the keys typed, taken; the taken keys and each refusal under it.
@@ -386,6 +407,7 @@ async function takeTodo(view, btn) {
   const listed = todo.find(p => p.project === project);
   const card = listed?.cards.find(c => c.key === key);
   if (card) todoAnswered.set(id, { project, read_at: listed.read_at, card });
+  todoReads.set(id, { project, read_at: listed?.read_at ?? '' });
   let shown;
   try {
     shown = await takeAssigned(project, key, repo);
@@ -396,6 +418,29 @@ async function takeTodo(view, btn) {
     todoRepos.delete(id);
     todoAnswered.delete(id);
   }
+  await finish(id, shown);
+}
+
+// Hide or Unhide on an Unsorted ticket: the route's answer on its card (a hidden ticket's row in the Hidden section).
+async function hideTodo(view, btn, hide) {
+  const { project, key } = btn.dataset;
+  const id = todoId(project, key);
+  if (!start(view, id)) return;
+  const listed = todo.find(p => p.project === project);
+  const card = listed?.cards.find(c => c.key === key);
+  if (hide && card) todoAnswered.set(id, { project, read_at: listed.read_at, card });
+  // An unhidden ticket leaves Hidden and is listed again only at the next read: its row stays in Hidden with the
+  // answer until then, and the answer is dropped with that read (staleTodo), never shown on the relisted card.
+  const row = listed?.hidden?.find(h => h.key === key);
+  if (!hide && row) hiddenAnswered.set(id, { project, read_at: listed.read_at, card: row });
+  todoReads.set(id, { project, read_at: listed?.read_at ?? '' });
+  let shown;
+  try {
+    shown = await (hide ? hideAssigned : unhideAssigned)(project, key);
+  } catch (err) {
+    shown = { state: 'failed', text: String(err.message || err) };
+  }
+  if (shown.state === 'done') todoAnswered.delete(id);   // it moved to Hidden (or back): the answer is on that row
   await finish(id, shown);
 }
 
@@ -412,11 +457,17 @@ function onClick(view, e) {
     takeTodo(view, todoTake);
     return;
   }
+  const hide = e.target.closest('[data-todo-hide]');
+  const unhide = e.target.closest('[data-todo-unhide]');
+  if (hide || unhide) {
+    hideTodo(view, hide || unhide, Boolean(hide));
+    return;
+  }
   if (e.target.closest('[data-run-close]')) {
     closePanel(view);
     return;
   }
-  if (e.target.closest('a, button, input, textarea, label, form')) return;
+  if (e.target.closest('a, button, input, select, textarea, label, form')) return;
   const row = e.target.closest('[data-run-card]');
   if (row) openRun(view, row);
 }
@@ -431,6 +482,11 @@ function onSubmit(view, e) {
 }
 
 function onChange(view, e) {
+  if (e.target.matches('[data-run-move-repo]')) {
+    moveRepos.set(e.target.dataset.runId, e.target.value);
+    paintNow(view, e.target.dataset.runId);
+    return;
+  }
   if (e.target.matches('[data-todo-repo]')) {
     const btn = e.target.closest('.runs-actions').querySelector('[data-todo-take]');
     todoRepos.set(todoId(btn.dataset.project, btn.dataset.key), e.target.value);
@@ -477,6 +533,10 @@ function mount(content) {
     }
     onClick(view, e);
   });
+  view.addEventListener('toggle', e => {   // toggle does not bubble: caught on the way down
+    const project = e.target.dataset?.hiddenProject;
+    if (project !== undefined) e.target.open ? hiddenOpen.add(project) : hiddenOpen.delete(project);
+  }, true);
   view.addEventListener('submit', e => onSubmit(view, e));
   view.addEventListener('change', e => onChange(view, e));
   view.addEventListener('input', e => {
@@ -519,6 +579,11 @@ export async function renderRuns() {
   available = data !== null;
   cards = data ? data.runs : [];
   todo = (data && data.todo) || [];
+  for (const id of staleTodo(todoReads, todo, running)) {  // read again since the press: the list says what is true now
+    results.delete(id);
+    todoReads.delete(id);
+    hiddenAnswered.delete(id);
+  }
   takeOn = Boolean(data && data.take);
   paintList(view);
   await paintPanel(view);

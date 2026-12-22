@@ -11,7 +11,7 @@ from typing import Any
 from integrations.base.notifier import Button
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, split_message
 from orchestrator.reviewer.service import utcnow
-from orchestrator.skillflow.messages import parked_buttons
+from orchestrator.skillflow.messages import run_buttons
 from orchestrator.skillflow.models import DROPPABLE_STATES, SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_live import LiveMessages, pr_subject, ticket_subject
@@ -185,4 +185,4 @@ def _owner(run: SkillRun) -> str:
 
 def _drop(run: SkillRun) -> list[Button]:
     """The run's Drop button alone, as its message that asked shows it."""
-    return [button for button in parked_buttons(run.id) if button.action == f"sk_drop:{run.id}"]
+    return run_buttons(run, ("drop",), ())

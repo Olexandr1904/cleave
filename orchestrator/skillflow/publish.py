@@ -3,6 +3,8 @@ checked, Cleave's gates run on it (a failing one goes back to the session), and 
 opened as a PR ready for review, with the tracker writes."""
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,10 +13,18 @@ import httpx
 from orchestrator.pr_writes import pr_title, tracker_writes_for_pr
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.checkout import CheckoutError
-from orchestrator.skillflow.gates import failing, gate_commands, run_gates
+from orchestrator.skillflow.gates import _OUTPUT_TAIL, failing, gate_commands, run_gates
 from orchestrator.skillflow.messages import pr_message, relay
 from orchestrator.skillflow.models import PUBLISH_PHASES, SkillRun
-from orchestrator.skillflow.prompts import CUT_PREFIX, DESCRIPTION_FILE, commit_prompt, fix_prompt
+from orchestrator.skillflow.prompts import (
+    CUT_PREFIX,
+    DESCRIPTION_FILE,
+    TICKET_COMMENT_FILE,
+    TICKET_UPDATE_FILE,
+    commit_prompt,
+    fix_prompt,
+)
+from orchestrator.skillflow.status import is_stop_outcome
 from orchestrator.skillflow.steps import Stop, session_failed
 from orchestrator.tg_i18n import tr
 
@@ -22,18 +32,49 @@ if TYPE_CHECKING:
     from orchestrator.skillflow.runner import SkillRepo
 
 DESCRIPTION_LIMIT = 60000           # characters of the PR body (GitHub takes 65536)
+TICKET_TEXT_LIMIT = 2000            # characters of a published stop's ticket comment, and of its update in a message
 # How many times the push step gates a branch again that moved since its gates before it stops the run: a gate that
 # commits on every run would otherwise gate for ever. Two: one move by hand and one by a gate are both gated.
 MAX_REGATES = 2
 _GATE_TAIL = 600                    # characters of a failing gate's output in the stop message
+# A line of a failing gate's output that names a file and a line (a lint or compiler finding) goes in the stop message
+# before the end of the output: that end is often only the tool's closing text.
+_FINDING = re.compile(r"\S+\.\w+:\d+(?::\d+)?")
+_FINDING_LINES = 20
+_FINDING_CHARS = 300
 _FORGE_REASON = 300
 FORGE_ERRORS = (RuntimeError, httpx.HTTPError)    # what the GitHub adapter raises when a request fails
 
 
-def _gate_detail(failures: list[GateResult]) -> str:
-    """Each failing gate's command, exit code and the end of its output, for the stop message."""
-    return "\n\n".join(f"{f.name}: `{f.command}` exited {f.exit_code}\n{f.output_tail.rstrip()[-_GATE_TAIL:]}"
-                       for f in failures)
+def _gate_detail(failures: list[GateResult], redact: Callable[[str], str]) -> str:
+    """Each failing gate's command and exit code, the lines that name a file and a line in the end of its output
+    before its last _GATE_TAIL characters, and those characters, for the stop message, masked by `redact`."""
+    blocks = []
+    for f in failures:
+        # Redact before cutting, so a token straddling the cut cannot leak in part.
+        output = redact(f.output_tail).rstrip()
+        tail, before = output[-_GATE_TAIL:], output[:-_GATE_TAIL]       # a finding in the tail shows there already
+        if not before.endswith("\n"):
+            # The tail's cut split a line: its start would name a cut line number ("Foo.kt:1" of "Foo.kt:123").
+            before = before.rpartition("\n")[0]
+        if len(f.output_tail) >= _OUTPUT_TAIL:
+            # The output was cut, most likely mid-line: its first line could name a wrong file.
+            before = before.partition("\n")[2]
+        findings = [line.strip()[:_FINDING_CHARS] for line in before.splitlines() if _FINDING.search(line)]
+        blocks.append("\n".join([redact(f"{f.name}: `{f.command}` exited {f.exit_code}"), *findings[:_FINDING_LINES],
+                                 tail]))
+    return "\n\n".join(blocks)
+
+
+def _published_text(path: Path) -> str:
+    """The text of a notes file the session wrote for Cleave to publish; "" when there is none. A symlink is never
+    read: it can lead to any file the daemon can read, and the text is published."""
+    if path.is_symlink():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 class PublishSteps:
@@ -58,9 +99,18 @@ class PublishSteps:
         await self._push(repo, run, passed)
 
     async def _commit(self, repo: SkillRepo, run: SkillRun) -> None:
-        """The session commits the change and writes the PR description; once that passes the commit check, the
-        gates start with all their rounds."""
-        text = await self._publish_turn(repo, run, commit_prompt(self._description_path(repo, run)))
+        """The session commits the change and writes the PR description, and for a run published from the skill's
+        stop the ticket comment and update files (any found before the turn are removed first); once that passes the
+        commit check, the gates start with all their rounds."""
+        ticket = None
+        if is_stop_outcome(run.outcome):
+            ticket = (self._ticket_path(repo, run, TICKET_COMMENT_FILE),
+                      self._ticket_path(repo, run, TICKET_UPDATE_FILE))
+            # An earlier run of the ticket may have left them: its text must not pass the check for this one. unlink
+            # removes a symlink itself, never its target.
+            for path in ticket:
+                path.unlink(missing_ok=True)
+        text = await self._publish_turn(repo, run, commit_prompt(self._description_path(repo, run), ticket))
         await self._check_commit(repo, run, text)
         run.phase, run.gate_round = "gates", 0
 
@@ -73,25 +123,38 @@ class PublishSteps:
 
     async def _gates(self, repo: SkillRepo, run: SkillRun) -> list[GateResult]:
         """Cleave's gates on the checked tree. A failing gate goes back to the session, at most gate_rounds times,
-        and its fix is checked and gated again; then the run goes on to the push with the commit they passed: the
-        head read before they ran, so a commit made while they ran is gated again by the push step."""
+        and its fix is checked and gated again; gates that fail again on the commit they failed on (the fix turn
+        committed nothing) stop the run at once. A stop shows the failing gates and the session's last answer. Then
+        the run goes on to the push with the commit they passed: the head read before they ran, so a commit made
+        while they ran is gated again by the push step."""
         if run.state != "gates":    # a re-gate of the push step finds the run in its gates already
             run.state_at = self._stamp()
         run.state = "gates"
         self._save(run)
         self._emit(run)
+        failed_on: str | None = None    # the head the last failing gates judged
+        answer = ""                     # the session's answer to the last fix turn
         while True:
             judged = await self._head(repo, run)
             results = await self._run_gates(repo, run)
             if not (failures := failing(results)):
                 break
+            names = ", ".join(f.name for f in failures)
+            detail = _gate_detail(failures, repo.checkout.redact)
+            if answer:
+                detail += f"\n\n{relay(repo.checkout.redact(answer), run.ticket_id)}"
+            # A fix turn that committed nothing (it declined a finding outside the change, say, or asked the operator)
+            # leaves the same commit: more rounds would only run the same gates on it again. The one run after it is
+            # kept for a gate that fails now and then.
+            if judged == failed_on:
+                raise Stop(f"gates still failing: {names}; the fix turn committed nothing", detail)
             if run.gate_round >= repo.cfg.skill_flow.gate_rounds:
-                names = ", ".join(f.name for f in failures)
-                raise Stop(f"gates still failing after {run.gate_round} rounds: {names}",
-                           repo.checkout.redact(_gate_detail(failures)))
+                raise Stop(f"gates still failing after {run.gate_round} rounds: {names}", detail)
+            failed_on = judged
             run.gate_round += 1
-            text = await self._publish_turn(repo, run, fix_prompt(failures, self._description_path(repo, run)))
-            await self._check_commit(repo, run, text)
+            answer = await self._publish_turn(
+                repo, run, fix_prompt(failures, self._description_path(repo, run), repo.checkout.redact))
+            await self._check_commit(repo, run, answer)
         run.gated_sha = judged
         run.phase = "push"
         self._save(run)
@@ -147,13 +210,15 @@ class PublishSteps:
         gates = passed if passed is not None else [GateResult(name, command, 0, True, "")
                                                     for name, command in commands.items()]
         tracker, cut = await self._tracker_writes(repo, run)
+        stop = is_stop_outcome(run.outcome)
+        update = self._ticket_note(repo, run, TICKET_UPDATE_FILE) if stop else ""
         # Nothing keeps the worktree once the PR stands: the sweep removes it.
         run.released = True
-        # Writes left to the operator make it no live message: the reviewer's first message for the
-        # PR would delete their only notice.
+        # Writes left to the operator, or a published stop's ticket update, make it no live message: the reviewer's
+        # first message for the PR would delete their only notice.
         await self._park(run, "pr_open", "", lambda r: pr_message(r, gates, tracker=tracker, cut=cut,
-                                                                  reviewed=repo.reviewed),
-                         live=not (tracker or cut))
+                                                                  reviewed=repo.reviewed, update=update),
+                         live=not (tracker or cut or stop))
 
     async def _tracker_writes(self, repo: SkillRepo, run: SkillRun) -> tuple[list[str] | None, bool]:
         """A run's tracker writes for its PR, made once: pr_message's `tracker` lines and `cut`. They are
@@ -166,7 +231,8 @@ class PublishSteps:
             return [tr("the writes were cut by a restart; check the ticket")], True
         run.tracker_tried = True
         self._save(run)
-        return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url), False
+        note = self._ticket_note(repo, run, TICKET_COMMENT_FILE) if is_stop_outcome(run.outcome) else None
+        return await tracker_writes_for_pr(tracker, repo.cfg, run.ticket_id, run.pr_url, note=note), False
 
     async def _open_pr(self, repo: SkillRepo, run: SkillRun) -> tuple[int, str]:
         title = pr_title(run.ticket_id, run.summary)
@@ -200,14 +266,15 @@ class PublishSteps:
         branch, problem = await self._commit_problem(repo, run)
         if problem:
             run.phase = "commit"
-            raise Stop(f"commit check failed: {problem}", relay(text, run.ticket_id))
+            raise Stop(f"commit check failed: {problem}", relay(repo.checkout.redact(text), run.ticket_id))
         run.branch = branch
         self._save(run)  # the gates and the push go by it
 
     async def _commit_problem(self, repo: SkillRepo, run: SkillRun) -> tuple[str, str]:
         """(branch, problem): the change on a branch Cleave may push (none already on the forge but the one this
-        run's last push went to), everything committed and past the base, and the PR description written; the
-        problem is "" when there is none."""
+        run's last push went to), everything committed and past the base, and the PR description written, with the
+        ticket comment and update files for a run published from the skill's stop; the problem is "" when there is
+        none."""
         base = self._base(repo, run)
         try:
             if gone := await self._base_gone(repo, run):
@@ -239,21 +306,35 @@ class PublishSteps:
             return branch, "the PR description file is a symlink"
         if not self._description(repo, run).strip():
             return branch, "the PR description file is missing"
+        if is_stop_outcome(run.outcome):
+            for name, what in ((TICKET_COMMENT_FILE, "ticket comment"), (TICKET_UPDATE_FILE, "ticket update")):
+                if self._ticket_path(repo, run, name).is_symlink():
+                    return branch, f"the {what} file is a symlink"
+                if not self._ticket_text(repo, run, name).strip():
+                    return branch, f"the {what} file is missing"
         return branch, ""
 
     def _description(self, repo: SkillRepo, run: SkillRun) -> str:
-        """The PR description the session wrote in the main checkout; "" when there is none. A symlink is never
-        read: it can lead to any file the daemon can read, and the text is published."""
-        path = self._description_path(repo, run)
-        if path.is_symlink():
-            return ""
-        try:
-            return path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return ""
+        """The PR description the session wrote in the main checkout; "" when there is none."""
+        return _published_text(self._description_path(repo, run))
 
     def _description_path(self, repo: SkillRepo, run: SkillRun) -> Path:
         return repo.checkout.path / self._notes_rel(repo, run) / DESCRIPTION_FILE
+
+    def _ticket_text(self, repo: SkillRepo, run: SkillRun, name: str) -> str:
+        """The text of the notes file `name` (TICKET_COMMENT_FILE or TICKET_UPDATE_FILE) that the commit turn of a
+        run published from the skill's stop wrote beside the PR description; "" when there is none."""
+        return _published_text(self._ticket_path(repo, run, name))
+
+    def _ticket_note(self, repo: SkillRepo, run: SkillRun, name: str) -> str:
+        """The text of the notes file `name` as it is published (the tracker comment, the operator's message):
+        masked, then cut to TICKET_TEXT_LIMIT characters with "…"."""
+        # Redacted before it is cut, so a token straddling the cut cannot leak in part.
+        text = repo.checkout.redact(self._ticket_text(repo, run, name)).strip()
+        return text if len(text) <= TICKET_TEXT_LIMIT else text[:TICKET_TEXT_LIMIT] + "…"
+
+    def _ticket_path(self, repo: SkillRepo, run: SkillRun, name: str) -> Path:
+        return self._description_path(repo, run).with_name(name)
 
     async def _head(self, repo: SkillRepo, run: SkillRun) -> str:
         try:

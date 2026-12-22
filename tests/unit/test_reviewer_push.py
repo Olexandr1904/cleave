@@ -32,6 +32,7 @@ FIX = {"files": [{"path": "a.kt", "added": 1, "deleted": 1}], "protected": [], "
 REPLIES = [{"n": 1, "thread_id": "T1", "body": "Fixed in {fix_sha}: null check.", "resolve": True, "fixed": True},
            {"n": 2, "thread_id": "T2", "body": "Intended.", "resolve": False}]
 VERDICTS = [{"n": 1, "verdict": "FIXED", "why": "null check added"}]
+LINT_FAILED = {"result": "failed", "reason": "the lint found problems", "lines": ["a.kt:1:1: too long"]}
 
 
 def pr(head=HEAD, **kw):
@@ -169,6 +170,10 @@ async def test_push_refused_when_the_head_moved(tmp_path):
     ({"fix": {}}, "This job changed no code: nothing to push."),
     ({"fix": {**FIX, "protected": [".github/ci.yml"]}},
      'The fix touches protected files (.github/ci.yml): Cleave pushes it only on "push anyway". Nothing was done.'),
+    ({"fix": {**FIX, "lint": LINT_FAILED}},
+     'The fix failed lint: Cleave pushes it only on "push anyway". Nothing was done.'),
+    ({"fix": {**FIX, "protected": [".github/ci.yml"], "lint": LINT_FAILED}},
+     'The fix touches protected files (.github/ci.yml): Cleave pushes it only on "push anyway". Nothing was done.'),
     ({"pr": pr(head_repo="octo/acme-app")},
      "The PR's branch is in a fork (octo/acme-app): Cleave does not push there. Nothing was done."),
     ({"pr": pr(head_repo="")}, "The PR's branch is in a fork (?): Cleave does not push there. Nothing was done."),
@@ -177,7 +182,8 @@ async def test_push_refused_when_the_head_moved(tmp_path):
     ({"pr": pr(head_ref="a b")}, "Cleave does not push to the branch a b. Nothing was done."),
     ({"pr": pr(state="closed")}, "PR #1712 is closed: nothing posted."),
     ({"pr": ForgeError("GitHub 502", unavailable=True)}, "GitHub could not be read for #1712 (GitHub 502): nothing posted."),
-], ids=["no-fix", "protected", "fork", "fork-gone", "base", "dash", "space", "closed", "unreadable"])
+], ids=["no-fix", "protected", "lint", "protected-and-lint", "fork", "fork-gone", "base", "dash", "space",
+       "closed", "unreadable"])
 async def test_push_refusals(tmp_path, change, text):
     rig = Rig(tmp_path, change.get("pr", pr()), fix=change.get("fix", FIX))
     out = await rig.push()
@@ -188,6 +194,21 @@ async def test_push_refusals(tmp_path, change, text):
 async def test_push_anyway_pushes_a_fix_with_protected_files(tmp_path):
     rig = Rig(tmp_path, fix={**FIX, "protected": [".github/ci.yml"]})
     out = await rig.posting.push_fix(rig.ctx, rig.job, anyway=True)
+    assert (out.state, out.text) == ("posted", PUSHED) and len(rig.clone.pushed) == 1
+
+
+async def test_push_anyway_pushes_a_fix_that_failed_lint(tmp_path):
+    rig = Rig(tmp_path, fix={**FIX, "lint": LINT_FAILED})
+    out = await rig.posting.push_fix(rig.ctx, rig.job, anyway=True)
+    assert (out.state, out.text) == ("posted", PUSHED) and len(rig.clone.pushed) == 1
+
+
+@pytest.mark.parametrize("lint", [
+    {"result": "passed"}, {"result": "not run", "reason": "the lint timed out", "lines": []},
+], ids=["passed", "not-run"])
+async def test_push_pushes_a_fix_whose_lint_passed_or_did_not_run(tmp_path, lint):
+    rig = Rig(tmp_path, fix={**FIX, "lint": lint})
+    out = await rig.push()
     assert (out.state, out.text) == ("posted", PUSHED) and len(rig.clone.pushed) == 1
 
 

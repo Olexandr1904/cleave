@@ -23,28 +23,34 @@ async def tracker_writes_for_pr(
     repo_config: RepoConfig,
     ticket_id: str,
     pr_url: str,
+    *,
+    note: str | None = None,
 ) -> list[str]:
-    """Move the ticket to In Review, then comment "PR opened: <url>" (provider-aware).
+    """Move the ticket to In Review, then comment "PR opened: <url>" (provider-aware). With `note`, the ticket is
+    not moved and the comment goes on with a blank line and the note.
 
-    Returns one English line per write that failed, [] when both landed. A line names the
+    Returns one English line per write that failed, [] when all landed. A line names the
     exception class only: the exception text may carry the tracker's response.
     """
     failed: list[str] = []
-    provider = repo_config.tracker.provider
-    if provider == "jira":
-        in_review_status = repo_config.tracker.jira.statuses.in_review
-    else:  # trello and any future provider keyed on schema names
-        in_review_status = "in_review"
-    try:
-        await tracker.transition_ticket(ticket_id, in_review_status)
-    except Exception as e:
-        logger.warning("Failed to transition %s to in_review: %s", ticket_id, e)
-        failed.append(f"move to {in_review_status} failed: {type(e).__name__}")
+    # A note comes with a PR that may not do what the ticket asks (a published skill stop): its status is the
+    # operator's to set.
+    if note is None:
+        provider = repo_config.tracker.provider
+        if provider == "jira":
+            in_review_status = repo_config.tracker.jira.statuses.in_review
+        else:  # trello and any future provider keyed on schema names
+            in_review_status = "in_review"
+        try:
+            await tracker.transition_ticket(ticket_id, in_review_status)
+        except Exception as e:
+            logger.warning("Failed to transition %s to in_review: %s", ticket_id, e)
+            failed.append(f"move to {in_review_status} failed: {type(e).__name__}")
 
     try:
         await tracker.add_comment(
             ticket_id,
-            f"PR opened: {pr_url}",
+            f"PR opened: {pr_url}\n\n{note}" if note else f"PR opened: {pr_url}",
         )
     except Exception as e:
         logger.warning("Failed to add PR comment to %s: %s", ticket_id, e)

@@ -20,7 +20,7 @@ It runs as a single Python daemon, manages several projects and repos through co
 ## How It Works
 
 ```
-Label scan / "analyze ACME-1" / the dashboard's To do column
+Label scan / "analyze ACME-1" / the dashboard's Unsorted column
   |
   v
 take: the ticket's files fetched, a skill run stored as queued, the ticket moved to in progress

@@ -871,6 +871,37 @@ async def test_push_anyway_button_on_a_findings_message_asks_for_the_push_alone(
     await rig.tap("rv_ok", echo_id(rig.chat.sent[0][1]), rig.last_id())
     assert rig.posting.calls == [("push_fix", SCOPE, rig.job.id, {"anyway": True, "then_post": False})]
 
+def fail_lint(rig):
+    run = rig.store.run(rig.job.id)
+    run.fix = {**run.fix, "lint": {"result": "failed", "reason": "the lint found problems", "lines": ["a.kt:1:1: x"]}}
+    rig.store.save_run(run)
+
+async def test_push_anyway_button_of_a_fix_that_failed_lint_asks_first_and_yes_pushes_and_posts(tmp_path):
+    rig = address_rig(tmp_path)
+    fail_lint(rig)
+    rig.posting.outcomes = {"push_fix": PostOutcome("posted", "Pushed …")}
+    await rig.tap("rv_pushx", rig.job.id, 200)
+    assert rig.posting.calls == []
+    assert rig.chat.sent[0][0] == f"Push the fix that failed lint to #{N}, then post every drafted reply?"
+    await rig.tap("rv_ok", echo_id(rig.chat.sent[0][1]), rig.last_id())
+    assert [(call[0], call[3]) for call in rig.posting.calls] == [
+        ("push_fix", {"anyway": True, "then_post": True}), ("post_replies", ReplyCommand("post_replies", (1, 3)))]
+
+async def test_push_anyway_button_of_a_findings_fix_that_failed_lint_asks_for_the_push_alone(tmp_path):
+    rig = findings_rig(tmp_path)
+    fail_lint(rig)
+    await rig.tap("rv_pushx", rig.job.id, 300)
+    assert rig.chat.sent[0][0] == f"Push the fix that failed lint to #{N}?"
+    await rig.tap("rv_ok", echo_id(rig.chat.sent[0][1]), rig.last_id())
+    assert rig.posting.calls == [("push_fix", SCOPE, rig.job.id, {"anyway": True, "then_post": False})]
+
+async def test_push_anyway_button_of_a_fix_with_protected_files_that_failed_lint_names_the_files(tmp_path):
+    rig = address_rig(tmp_path)
+    protect(rig)
+    fail_lint(rig)
+    await rig.tap("rv_pushx", rig.job.id, 200)
+    assert rig.chat.sent[0][0] == PUSH_ANYWAY_ECHO
+
 async def test_push_refused_while_the_forge_token_fails(tmp_path):
     rig = address_rig(tmp_path, failing=("forge:acme/app",))
     await rig.reply("push", 200)

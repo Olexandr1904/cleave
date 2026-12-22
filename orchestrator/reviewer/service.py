@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from config.schemas import ReviewerConfig
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, build_board
 from orchestrator.reviewer.clone import CloneError
-from orchestrator.reviewer.fix import PATCH_NAME
+from orchestrator.reviewer.fix import PATCH_NAME, needs_anyway
 from orchestrator.reviewer.forge import ForgeError, ForgeReader, ReviewersAsked, ReviewersRemoved
 from orchestrator.reviewer.forge_words import GITHUB, GITLAB, forge_name, forge_texts, pr_ref, reviewer_texts
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, LineTurns, Notice, plan_jobs
@@ -194,11 +194,13 @@ def _review_info(job: Job, run: JobRun | None) -> dict:
 def _fix_info(job: Job, run: JobRun | None, pushed: bool, posting: bool) -> dict:
     """What the board shows of a PR's newest fix job (address or findings), whatever job is newer: its kind and state,
     whether it made a fix, whether that fix was pushed and whether a post of it is under way (Fix now, Fix findings…
-    and their "again" read these), and whether it touches protected files (the card's Push anyway…)."""
+    and their "again" read these), whether it touches protected files, whether it is pushed only on "push anyway"
+    (protected files or a failed lint: the card's Push anyway…) and its lint (run.fix["lint"], None without)."""
     run = run or JobRun(job.id)
     return {"id": job.id, "kind": job.kind, "state": job.state, "head": job.head_sha[:9],
             "started_at": run.started_at, "fix": bool(run.fix), "pushed": pushed, "posting": posting,
-            "protected": bool((run.fix or {}).get("protected"))}
+            "protected": bool((run.fix or {}).get("protected")), "needs_anyway": needs_anyway(run.fix or {}),
+            "lint": (run.fix or {}).get("lint")}
 
 
 def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow, *, review_bodies: bool = True) -> str:
@@ -261,6 +263,8 @@ class RepoContext:
     commit_author: tuple[str, str] = ("", "")  # name, email of an address job's pushed commit
     # The repo's git.cleave_attribution; off, that commit carries the host's own git identity instead.
     cleave_attribution: bool = True
+    lint_command: str = ""  # the repo's lint gate, run on an address or findings job's fix; "": none
+    build_env: tuple[str, ...] = ()  # the host variables that lint gets (skill_flow.build_env)
 
     @property
     def scope(self) -> str:

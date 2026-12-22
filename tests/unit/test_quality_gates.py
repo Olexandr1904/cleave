@@ -4,7 +4,13 @@ from pathlib import Path
 
 from config.schemas import BuildConfig, LintConfig, RepoConfig
 from config.schemas import TestConfig as GateTestConfig  # aliased: pytest tries to collect Test*
-from orchestrator.quality_gates import GateResult, describe_gates, failing_hard_gates, run_gates
+from orchestrator.quality_gates import (
+    GateResult,
+    describe_gates,
+    failing_hard_gates,
+    gate_findings,
+    run_gates,
+)
 
 
 def _config(test_cmd: str = "", lint_cmd: str = "", build_cmd: str = "") -> RepoConfig:
@@ -100,6 +106,12 @@ def test_failing_tests_are_a_gate_that_ran():
     assert _result(FAILING_TESTS).could_not_run == ""
 
 
+def test_a_finding_in_a_file_named_like_a_build_tool_failure_is_a_gate_that_ran():
+    # A finding line is about the code: the build tool's own words are looked for in the other lines only.
+    output = "app/src/OutOfMemoryErrorHandler.kt:3:1: Exceeded max line length [MaxLineLength]\nBUILD FAILED\n"
+    assert _result(output).could_not_run == ""
+
+
 def test_a_passed_gate_ran():
     assert _result(OUT_OF_MEMORY, exit_code=0).could_not_run == ""
 
@@ -130,3 +142,35 @@ def test_the_configured_commands_are_listed_for_the_agent_word_for_word():
 def test_a_repo_without_gates_tells_the_agent_there_are_none():
     assert describe_gates(_config()).startswith("None are configured")
     assert describe_gates(None) == describe_gates(_config())
+
+
+# --- the lines of a gate's output that name a place in the code ---
+
+def test_gate_findings_keep_the_lines_that_name_a_file_and_line():
+    output = "> Task :app:detekt\n  app/A.kt:3:1: too long [MaxLineLength]  \nBUILD FAILED in 4s\n"
+    assert gate_findings(output) == ["app/A.kt:3:1: too long [MaxLineLength]"]
+
+
+def test_gate_findings_keep_the_first_twenty():
+    output = "\n".join(f"app/A.kt:{n}: x" for n in range(1, 31))
+    assert gate_findings(output) == [f"app/A.kt:{n}: x" for n in range(1, 21)]
+
+
+def test_gate_findings_cut_a_long_line():
+    line = "app/A.kt:3: " + "x" * 388
+    assert gate_findings(line) == [line[:300] + "…"]
+
+
+def test_gate_findings_strip_the_prefix():
+    assert gate_findings("/w/app/A.kt:3:1: x\n", strip_prefix="/w/") == ["app/A.kt:3:1: x"]
+
+
+def test_gate_findings_leave_out_stack_frames():
+    # A frame names a place in the code of a tool that crashed, not a finding in the code it checked.
+    output = ("java.lang.OutOfMemoryError: Java heap space\n\tat java.util.Arrays.copyOf(Arrays.java:3236)\n"
+              "    at acme.Rule.visit(Rule.kt:12)\napp/A.kt:3:1: x\n")
+    assert gate_findings(output) == ["app/A.kt:3:1: x"]
+
+
+def test_gate_findings_without_a_finding():
+    assert gate_findings("BUILD FAILED\nsee the log\n") == []

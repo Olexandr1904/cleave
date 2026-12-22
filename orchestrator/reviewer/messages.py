@@ -7,10 +7,10 @@ from __future__ import annotations
 import posixpath
 
 from integrations.base.notifier import Button
-from orchestrator.reviewer.fix import fix_summary
+from orchestrator.reviewer.fix import fix_summary, needs_anyway
 from orchestrator.reviewer.forge_words import GITLAB, forge_name, pr_ref
 from orchestrator.reviewer.report import CONFIRMED, KIND_EMOJI, POSTED_BY_DEFAULT, Report, ReportItem
-from orchestrator.tg_i18n import N_, count, model_text, tr
+from orchestrator.tg_i18n import N_, count, detail, fill, model_text, tr
 
 _REVIEW_HINT = N_(
     'Reply to this message: "post 1 2 4 approve" · "text 2" · "edit 2: …" · "review again"'
@@ -22,6 +22,8 @@ _FIXABLE_REVIEW_HINT = N_(
 # Characters of any one text from the report, the replies plan, tg_lines or the PR that a line prints:
 # a hostile report could otherwise turn one line into many Telegram parts.
 _MAX_TEXT = 200
+# The most lines of the lint's output a fix message shows under its lint line: the message stays short.
+_LINT_LINES = 5
 
 
 def _suggested_event(event: str) -> str:
@@ -114,10 +116,19 @@ def recheck_message(
 
 
 def _change(fix: dict) -> str:
-    """A fix job's patch in a few words: its size, or that the session changed no code."""
+    """A fix job's patch in a few words: its size and whether its lint passed (on its changes, with how many
+    findings are elsewhere), or that the session changed no code."""
     if not fix:
         return tr("no code change")
     files, added, deleted = fix_summary(fix)
+    lint = fix.get("lint", {})
+    if lint.get("result") == "passed" and lint.get("elsewhere"):
+        return tr("fix: {files}, +{added} −{deleted} — lint passed on its changes ({findings} elsewhere), not built "
+                  "or tested here", files=count(files, "file"), added=added, deleted=deleted,
+                  findings=count(lint["elsewhere"], "finding"))
+    if lint.get("result") == "passed":
+        return tr("fix: {files}, +{added} −{deleted} — lint passed, not built or tested here",
+                  files=count(files, "file"), added=added, deleted=deleted)
     return tr("fix: {files}, +{added} −{deleted} — not built or tested here", files=count(files, "file"),
               added=added, deleted=deleted)
 
@@ -129,11 +140,30 @@ def _protected_line(fix: dict) -> list[str]:
                paths=_cut(", ".join(fix["protected"])))]
 
 
+def _lint_line(fix: dict) -> list[str]:
+    """A lint that failed or did not run: why (Cleave's reason); one that passed on the fix's changes with findings
+    elsewhere: that it found some there. Then the first _LINT_LINES lines of its output as the lint wrote them, never
+    translated. No line when it passed with no finding or there was none."""
+    lint = fix.get("lint", {})
+    if lint.get("result") == "passed" and lint.get("elsewhere"):
+        line = tr("Lint findings elsewhere:")
+    elif lint.get("result") == "failed":
+        line = tr('Lint failed on the fix: {why}. Cleave pushes it only on "push anyway".',
+                  why=detail(_cut(lint["reason"])))
+    elif lint.get("result") == "not run":
+        line = tr("Lint not run on the fix: {why}", why=detail(_cut(lint["reason"])))
+    else:
+        return []
+    # fill() without translations drops the mark characters: one in the output would open a text to translate.
+    return [line, *(fill(output, {}) for output in lint["lines"][:_LINT_LINES])]
+
+
 def _push_command(fix: dict) -> list[str]:
-    """The reply that pushes a fix: "push anyway" for one with protected files; none without a fix."""
+    """The reply that pushes a fix: "push anyway" for one with protected files or a failed lint; none without a
+    fix."""
     if not fix:
         return []
-    return ['"push anyway"'] if fix.get("protected") else ['"push"']
+    return ['"push anyway"'] if needs_anyway(fix) else ['"push"']
 
 
 def fix_buttons(kind: str, job_id: str, replies: list[dict], fix: dict, *,
@@ -141,8 +171,9 @@ def fix_buttons(kind: str, job_id: str, replies: list[dict], fix: dict, *,
     """The buttons of a job's message: on a threads (address) message, a findings message and a re-check message,
     only the actions that can run (labels in the current Telegram language). A fix with replies to post gets one
     push button, which posts them too: pushing and replying is one move ("push" typed still pushes alone). A fix
-    with protected files gets "Push anyway…", which asks for a confirmation first. Once the fix is `pushed`, no Push
-    button is offered; "Reply all" only while some reply is `unposted_replies`; Diff stays while there is a fix."""
+    with protected files or a failed lint gets "Push anyway…", which asks for a confirmation first. Once the fix is
+    `pushed`, no Push button is offered; "Reply all" only while some reply is `unposted_replies`; Diff stays while
+    there is a fix."""
     if kind not in ("address", "findings", "recheck"):
         return []
     buttons: list[Button] = []
@@ -151,7 +182,7 @@ def fix_buttons(kind: str, job_id: str, replies: list[dict], fix: dict, *,
         if pushed:
             if with_replies:
                 buttons.append(Button(tr("Reply all"), f"rv_post:{job_id}"))
-        elif fix.get("protected"):
+        elif needs_anyway(fix):
             label = N_("Push anyway + reply all…") if with_replies else N_("Push anyway…")
             buttons.append(Button(tr(label), f"rv_pushx:{job_id}"))
         elif with_replies:
@@ -213,6 +244,7 @@ def address_message(
         tr("head {head} · {replies} · {change}", head=head_sha[:9],
            replies=count(len(replies), "drafted reply", "drafted replies"), change=change),
         *_protected_line(fix),
+        *_lint_line(fix),
         "",
     ]
     commands = _push_command(fix)
@@ -246,6 +278,7 @@ def findings_message(
         tr("head {head} · {findings} · {change}", head=head_sha[:9], findings=count(len(verdicts), "finding"),
            change=_change(fix)),
         *_protected_line(fix),
+        *_lint_line(fix),
         "",
     ]
     for entry in verdicts:

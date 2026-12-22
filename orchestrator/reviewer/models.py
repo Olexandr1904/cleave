@@ -233,7 +233,8 @@ class JobRun:
     language: str = ""
     translations: dict = field(default_factory=dict)
     # An address job's patch (fix.patch in its copy): {"files": [{"path", "added", "deleted"}], "protected":
-    # [path], "bytes"}; {} when the session changed no code.
+    # [path], "bytes"}, and "lint" ({"result", "reason", "lines"}) when the repo lints a fix; {} when the session
+    # changed no code.
     fix: dict = field(default_factory=dict)
     # A findings job's verdicts.json, parsed: [{"n", "verdict", "why"}], one per confirmed finding.
     verdicts: list = field(default_factory=list)

@@ -6,21 +6,36 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
+import sys
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from config.branch_name import not_plain
 from config.schemas import ReviewerJobConfig
 from integrations.base.notifier import Button
+from orchestrator.quality_gates import GateResult, gate_findings
 from orchestrator.reviewer.anchors import ANCHORS_PREPARED
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, TICKET_KEY
 from orchestrator.reviewer.chat import ReviewerChat
 from orchestrator.reviewer.clone import ReviewClone, git_file_changed, guarded_git_files
-from orchestrator.reviewer.fix import PATCH_NAME, FixError, capture_fix, require_clean
+from orchestrator.reviewer.commands import redact, run_command
+from orchestrator.reviewer.fix import (
+    PATCH_NAME,
+    FixError,
+    capture_fix,
+    changed_lines,
+    exact_worktree,
+    lint_changes,
+    matching_paths,
+    require_clean,
+    staged_symlink,
+)
 from orchestrator.reviewer.forge_words import GITHUB, forge_texts, pr_ref, reviewer_texts
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX
 from orchestrator.reviewer.lines import (
@@ -65,6 +80,7 @@ from orchestrator.reviewer.session import (
     run_session,
 )
 from orchestrator.reviewer.store import ReviewerStore
+from orchestrator.skillflow.session import MissingBuildVariable, skill_env
 from orchestrator.tg_i18n import ENGLISH, N_, current_language, fill, marked_texts, telegram_language
 
 logger = logging.getLogger(__name__)
@@ -95,6 +111,28 @@ _MAX_SEND_ATTEMPTS = len(_RESEND_WAITS)
 _UNAVAILABLE_WAITS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=60))
 _MAX_UNAVAILABLE = 6
 _SWEEP_EVERY = timedelta(hours=24)
+# What a lint run reads as code: Gradle's build scripts, settings, wrapper, version catalogue and build logic. With a
+# lint gate these are protected too, matched in any case: the lint runs them on the host, unsandboxed, and the fix
+# was written by a session that reads untrusted PR comments. A module the lint compiles and loads matches none of
+# them: only reviewer.process.lint_paths says what a linted fix may touch.
+BUILD_LOGIC = ("*.gradle", "*.gradle.kts", "gradle.properties", "*/gradle.properties", "gradlew", "gradlew.bat",
+               "gradle/*", "buildSrc", "buildSrc/*", "*/buildSrc/*", "build-logic", "build-logic/*",
+               "*/build-logic/*")
+LINT_TIMEOUT = 1800  # seconds the lint command may run
+LINT_SLOT_WAIT = 1800  # seconds the lint waits for the build slot
+_LINT_TAIL = 15  # the output's last lines kept when no line names a place in the code
+_LINT_FINDINGS = 20  # the lines kept of those that name a place in the code
+_LINT_WIDTH = 300
+_LINT_MASK_MIN = 4  # a build variable's value shorter than this is not masked: "1" would mask every line number
+# The lint's reasons without a field; those with one (a path, a name, a class, the build tool's words) are composed
+# where they arise, as other reasons with a field are.
+_LINT_FOUND = N_("the lint found problems")
+_LINT_FOUND_OWN = N_("the lint found problems in the fix's files")
+_LINT_COMPILE_ERRORS = N_("the lint run hit compile errors")
+_LINT_PROTECTED = N_("the fix touches protected files")
+_LINT_BASE = N_("the PR's base is not a plain branch name")
+_LINT_SLOT_BUSY = N_("the build slot stayed busy")
+_LINT_TIMED_OUT = N_("the lint timed out")
 
 
 @dataclass
@@ -147,6 +185,32 @@ def _created_after(job: Job, jobs: list[Job]) -> list[Job]:
     mine = ids.index(job.id) if job.id in ids else len(ids)
     return [j for i, j in enumerate(jobs) if j.id != job.id and (
         j.created_at > job.created_at or (j.created_at == job.created_at and i < mine))]
+
+
+def _lint_not_run(reason: str, lines: list[str] | None = None) -> dict:
+    return {"result": "not run", "reason": reason, "lines": lines or []}
+
+
+def names_a_changed_line(line: str, changed: Mapping[str, Collection[int]]) -> bool:
+    """Whether `line` names one of the `changed` lines of a path: the path right before ":" and the line's number,
+    and right after the line's start, a space, "/" or "(" (an absolute path, a file:// URI, a stack frame's file)."""
+    return any(int(m[1]) in numbers for path, numbers in changed.items()
+               for m in re.finditer(rf"(?:^|[\s/(]){re.escape(path)}:(\d+)", line))
+
+
+def _tail(output: str, strip_prefix: str) -> list[str]:
+    """The output's last _LINT_TAIL lines that are not blank, stripped, `strip_prefix` taken out, each cut to
+    _LINT_WIDTH characters with "…" after a cut (as gate_findings has them)."""
+    lines = [line for line in (raw.replace(strip_prefix, "").strip() for raw in output.splitlines()) if line]
+    return [line if len(line) <= _LINT_WIDTH else line[:_LINT_WIDTH] + "…" for line in lines[-_LINT_TAIL:]]
+
+
+def _compile_errors(output: str, strip_prefix: str) -> list[str]:
+    """The output's first _LINT_FINDINGS lines that start with "e: " (the Kotlin compiler's errors), as _tail has
+    them."""
+    lines = [line for line in (raw.replace(strip_prefix, "").strip() for raw in output.splitlines())
+             if line.startswith("e: ")]
+    return [line if len(line) <= _LINT_WIDTH else line[:_LINT_WIDTH] + "…" for line in lines[:_LINT_FINDINGS]]
 
 
 def _regular(path: Path) -> bool:
@@ -236,8 +300,11 @@ class JobRunner:
         environ: Mapping[str, str] = os.environ,
         idle_seconds: float = 30,
         language_of: Callable[[str], str] = lambda project_id: ENGLISH,
+        build_slot: asyncio.Semaphore | None = None,
     ) -> None:
         self._contexts = {ctx.scope: ctx for ctx in repos}
+        # The daemon's build slot, which the skill flow's builds take too: a fix's lint runs inside it. None: no wait.
+        self._build_slot = build_slot
         # The Telegram language of a project id: a job's lines and message take its repo's project's.
         self._language_of = language_of
         self._store = store
@@ -681,12 +748,17 @@ class JobRunner:
             await self._fail(job, f"report unreadable: {e}")
             return
         if job.kind in FIX_KINDS:
+            # Without lint_paths no fix is linted: a module the lint loads cannot be told from source by its name.
+            lint = bool(ctx.lint_command and ctx.cfg.process.lint_paths)
+            protected = [*ctx.cfg.process.address_protected, *(BUILD_LOGIC if lint else ())]
             try:
-                run.fix = await capture_fix(paths.worktree, paths.job_dir / PATCH_NAME,
-                                            ctx.cfg.process.address_protected)
+                run.fix = await capture_fix(paths.worktree, paths.job_dir / PATCH_NAME, protected)
             except FixError as e:
                 await self._fail(job, str(e))
                 return
+            # After the patch is written and the run directory kept: nothing the build writes reaches either.
+            if run.fix and lint:
+                run.fix = {**run.fix, "lint": await self._lint(ctx, job, paths, prepared.pr.base, run.fix)}
         tg_file = paths.job_dir / "tg_lines.json"
         tg_lines = parse_tg_lines(tg_file.read_text(encoding="utf-8", errors="replace")) if tg_file.is_file() else {}
         run.tg_lines = {str(n): line for n, line in tg_lines.items()}
@@ -710,6 +782,94 @@ class JobRunner:
         self._change(job, state, reason)
         if state == "done":
             await self._deliver(job, run)
+
+    async def _lint(self, ctx: RepoContext, job: Job, paths: JobPaths, base: str, fix: dict) -> dict:
+        """The fix's lint (run.fix["lint"]): {"result": "passed"}, with "elsewhere" (how many findings are in other
+        files or on lines the fix did not change) and their first lines when it found some there; or "failed" or
+        "not run" with Cleave's English reason and the output's lines (redacted). Never raises: an error is "not
+        run", logged by its class."""
+        try:
+            return await self._run_lint(ctx, paths, base, fix)
+        except Exception as e:
+            logger.warning("Reviewer job %s: the fix's lint did not run: %s", job.id, type(e).__name__)
+            return _lint_not_run(f"internal error: {type(e).__name__}")
+
+    async def _run_lint(self, ctx: RepoContext, paths: JobPaths, base: str, fix: dict) -> dict:
+        """The repo's lint command (`{base}`: the PR's base) in the worktree, once it holds the head and the fix
+        alone, inside the build slot, with the skill flow's build environment: no forge, tracker or Telegram secret.
+        Only a fix whose every path matches reviewer.process.lint_paths is linted, and only a finding on a line it
+        added or changed fails it."""
+        if fix["protected"]:
+            return _lint_not_run(_LINT_PROTECTED)
+        changed = [f["path"] for f in fix["files"]]
+        inside = set(matching_paths(changed, ctx.cfg.process.lint_paths))
+        if outside := next((path for path in changed if path not in inside), ""):
+            return _lint_not_run(f"the fix touches files outside reviewer.process.lint_paths: {outside}")
+        if link := await staged_symlink(paths.worktree):   # the lint would read what it points at, and print it
+            return _lint_not_run(f"the fix stages a symlink: {link}")
+        if not_plain(base):  # it goes into a shell command
+            return _lint_not_run(_LINT_BASE)
+        try:
+            env = skill_env(self._environ, list(ctx.build_env), *ctx.commit_author,
+                            cleave_attribution=ctx.cleave_attribution)
+        except MissingBuildVariable as e:
+            return _lint_not_run(f"build variable {e} is not set in the daemon's environment")
+        command = ctx.lint_command.replace("{base}", base)  # not str.format: a shell command holds other braces
+        if self._build_slot is not None:
+            try:
+                await asyncio.wait_for(self._build_slot.acquire(), LINT_SLOT_WAIT)
+            except asyncio.TimeoutError:
+                return _lint_not_run(_LINT_SLOT_BUSY)
+        try:
+            # The last look before the command, not before the wait for the slot, which can take half an hour.
+            if left := await exact_worktree(paths.worktree):
+                return _lint_not_run(f"the job left a file outside the fix: {left}")
+            result = await run_command(["/bin/sh", "-c", command], cwd=paths.worktree, env=env,
+                                       timeout=LINT_TIMEOUT)
+        finally:
+            if self._build_slot is not None:
+                self._build_slot.release()
+        if result.timed_out:
+            return _lint_not_run(_LINT_TIMED_OUT)
+        # The whole output, before any line is cut from it: a cut could leave part of a token. A build variable may
+        # hold one too (a signing key, a package registry's token).
+        values = [env[name] for name in ctx.build_env if len(env.get(name, "")) >= _LINT_MASK_MIN]
+        output = ctx.clone.redact(redact(result.stdout + result.stderr, values))
+        # Masked alike: a build variable may hold the start of the worktree's path.
+        prefix = ctx.clone.redact(redact(f"{paths.worktree}/", values))
+        # A compiler warning is no finding: warnings never fail a gate, and a deprecation is warned of on every build.
+        # Each finding once, in the order first printed: a chained lint (several Gradle runs) prints it once per run.
+        every = list(dict.fromkeys(
+            line for line in gate_findings(output, strip_prefix=prefix, limit=sys.maxsize, width=_LINT_WIDTH)
+            if not line.startswith("w: ")))
+        findings = every[:_LINT_FINDINGS]
+        lines = findings or _tail(output, prefix)
+        # A finding is about the fix, whatever else the run printed: a chained run's later task may still have run
+        # out of memory. The build tool's words go into the reason without the worktree's path, as the lines do.
+        gate = GateResult("lint", command, result.returncode, True, output.replace(prefix, ""))
+        if not findings and (why := gate.could_not_run):
+            return _lint_not_run(f"the lint could not run: {why}", lines)
+        if result.returncode != 0:
+            if not findings:
+                return {"result": "failed", "reason": _LINT_FOUND, "lines": lines}
+            # Only a finding on a line the fix added or changed fails it: the base branch may fail the lint already,
+            # in another file or in the fix's own. Every finding is looked at, not only those kept: one on the fix's
+            # lines may come after them.
+            fixed = await changed_lines(paths.worktree, changed)
+            if own := [line for line in every if names_a_changed_line(line, fixed)]:
+                return {"result": "failed", "reason": _LINT_FOUND_OWN, "lines": own[:_LINT_FINDINGS]}
+            # Findings elsewhere say nothing of the rest of the run: code that does not compile was not linted (a
+            # caller of what the fix renamed), nor was what a task that could not run would have looked at.
+            if errors := _compile_errors(output, prefix):
+                return {"result": "failed", "reason": _LINT_COMPILE_ERRORS, "lines": errors}
+            if why := gate.could_not_run:
+                return _lint_not_run(f"the lint could not run: {why}", lines)
+        if rewrote := await lint_changes(paths.worktree):
+            # The patch pushed would not be what passed.
+            return {"result": "failed", "reason": f"the lint rewrote {rewrote}", "lines": lines}
+        if result.returncode != 0:   # every finding is in another file or on a line the fix did not change
+            return {"result": "passed", "elsewhere": len(every), "lines": findings}
+        return {"result": "passed"}
 
     def _finding_numbers(self, run: JobRun) -> set[int]:
         """The numbers of the findings a findings job weighed: the confirmed findings of the self-review its request

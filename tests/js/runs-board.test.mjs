@@ -22,8 +22,8 @@ function card(fields = {}) {
 
 const HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>'];
 
-test('COLUMNS: To do, In progress, then Done', () => {
-  assert.deepEqual(B.COLUMNS, [{ key: 'todo', title: 'To do' }, { key: 'progress', title: 'In progress' },
+test('COLUMNS: Unsorted, In progress, then Done', () => {
+  assert.deepEqual(B.COLUMNS, [{ key: 'todo', title: 'Unsorted' }, { key: 'progress', title: 'In progress' },
     { key: 'done', title: 'Done' }]);
 });
 
@@ -267,7 +267,7 @@ const todoCard = extra => ({ key: 'ACME-1', url: 'https://acme.example/browse/AC
 
 test('To do is the first column', () => {
   assert.deepEqual(B.COLUMNS.map(c => c.key), ['todo', 'progress', 'done']);
-  assert.equal(B.COLUMNS[0].title, 'To do');
+  assert.equal(B.COLUMNS[0].title, 'Unsorted');
 });
 
 test('todo read line says how long ago', () => {
@@ -310,10 +310,10 @@ test('todo card with several offers asks for the repo', () => {
   assert.match(html, /<button[^>]*data-todo-take[^>]*disabled/);
 });
 
-test('todo card blocked names the repo and has no button', () => {
+test('todo card blocked names the repo and has no Take button', () => {
   const html = B.todoCardHtml(todoCard({ offers: [], blocked: 'web' }), 'acme', {});
   assert.ok(html.includes('labelled for web, which is not on the skill flow'));
-  assert.ok(!html.includes('<button'));
+  assert.ok(!html.includes('data-todo-take'));
 });
 
 test('todo card shows its press answer', () => {
@@ -341,4 +341,102 @@ test('a To do card that was answered stays, without its button, until the list i
   // Still listed: shown once, as listed.
   const still = [{ ...projects[0], cards: [todoCard()] }];
   assert.deepEqual(B.todoWithAnswered(still, kept)[0].cards.map(c => c.key), ['ACME-1']);
+});
+
+// ── Unsorted, Move and Hide ──
+
+test('a card offering unsort and move has Back to Unsorted and one Move to <repo> button', () => {
+  const html = B.cardHtml(card({ offers: ['unsort', 'move'], targets: ['parent'] }), { now: NOW });
+  assert.match(html, /<button[^>]*data-run-act="unsort"[^>]*>Back to Unsorted<\/button>/);
+  assert.match(html, /<button[^>]*data-run-act="move"[^>]*data-repo="parent"[^>]*>Move to parent<\/button>/);
+  assert.doesNotMatch(html, /<select/);
+});
+
+test('a card with several targets has a select of them and a disabled Move until one is chosen', () => {
+  const c = card({ offers: ['move'], targets: ['parent', 'child'] });
+  const html = B.cardHtml(c, { now: NOW });
+  assert.match(html, /<select[^>]*data-run-move-repo[\s\S]*value="parent"[\s\S]*value="child"[\s\S]*<\/select>/);
+  assert.match(html, /<button[^>]*data-run-act="move"[^>]*disabled[^>]*>Move<\/button>/);
+  const chosen = B.cardHtml(c, { now: NOW, repo: 'child' });
+  assert.match(chosen, /<button[^>]*data-run-act="move"[^>]*data-repo="child"(?![^>]*disabled)[^>]*>Move<\/button>/);
+});
+
+test('a move target is escaped; no targets means no Move', () => {
+  const html = B.cardHtml(card({ offers: ['move'], targets: [HOSTILE[1]] }), { now: NOW });
+  assert.ok(!html.includes(HOSTILE[1]) && !html.includes('<img'));
+  assert.doesNotMatch(B.cardHtml(card({ offers: ['move'], targets: [] }), { now: NOW }), /data-run-act="move"/);
+});
+
+test('a todo card has a Hide button, also when blocked', () => {
+  assert.match(B.todoCardHtml(todoCard(), 'acme', {}), /<button[^>]*data-todo-hide[^>]*data-project="acme"[^>]*data-key="ACME-1"/);
+  assert.match(B.todoCardHtml(todoCard({ offers: [], blocked: 'web' }), 'acme', {}), /data-todo-hide/);
+});
+
+test('the hidden section is collapsed, counts n and has n Unhide buttons', () => {
+  const hidden = [{ key: 'ACME-2', url: '', summary: 'One', status: 'Open' }, { key: 'ACME-3', url: '', summary: '<b>Two</b>', status: 'Open' }];
+  const html = B.hiddenHtml('acme', hidden, false, new Map());
+  assert.match(html, /<details(?![^>]*\bopen\b)[^>]*>\s*<summary>Hidden \(2\)<\/summary>/);
+  assert.equal((html.match(/data-todo-unhide/g) || []).length, 2);
+  assert.ok(!html.includes('<b>Two</b>'));
+  assert.match(B.hiddenHtml('acme', hidden, true, new Map()), /<details[^>]*\bopen\b/);
+  assert.equal(B.hiddenHtml('acme', [], false, new Map()), '');
+});
+
+test('Back to Unsorted and Move ask first, by the pressed button\'s ticket', () => {
+  // Worded for a label-free organization too, which has no repo label to remove.
+  assert.equal(B.unsortConfirm('ACME-12'), 'Send ACME-12 back to Unsorted? This run ends and the ticket goes back as it was before Cleave took it.');
+  assert.equal(B.moveConfirm('ACME-12', 'parent'), 'Move ACME-12 to parent? This run ends and a new run starts there.');
+  const c = card({ ticket_id: 'ACME-12', offers: ['unsort', 'move'], targets: ['parent'] });
+  assert.equal(B.buttonsOf(c).find(b => b.action === 'unsort').confirm, B.unsortConfirm('ACME-12'));
+  for (const html of [B.cardHtml(c, { now: NOW }), B.panelHtml(c, { now: NOW })]) {
+    assert.match(html, /<button[^>]*data-run-act="unsort"[^>]*data-ticket="ACME-12"/);
+    assert.match(html, /<button[^>]*data-run-act="move"[^>]*data-ticket="ACME-12"/);
+  }
+});
+
+test('a todo result goes stale once its project is read again', () => {
+  const lists = [{ project: 'acme', read_at: READ, cards: [] }, { project: 'beta', read_at: '2026-12-05T12:00:00Z', cards: [] }];
+  const reads = new Map([
+    ['todo:acme:ACME-1', { project: 'acme', read_at: READ }],
+    ['todo:beta:BETA-1', { project: 'beta', read_at: READ }],
+    ['todo:gone:GONE-1', { project: 'gone', read_at: READ }],
+  ]);
+  assert.deepEqual(B.staleTodo(reads, lists), ['todo:beta:BETA-1', 'todo:gone:GONE-1']);
+});
+
+test('a todo press still waiting for its answer is never stale', () => {
+  // Its entry is held by the list known when the answer arrives (asAnswered): dropped now, its answer would stay for good.
+  const lists = [{ project: 'acme', read_at: '2026-12-05T12:00:00Z', cards: [] }];
+  const reads = new Map([
+    ['todo:acme:ACME-1', { project: 'acme', read_at: READ }],
+    ['todo:acme:ACME-2', { project: 'acme', read_at: READ }],
+  ]);
+  assert.deepEqual(B.staleTodo(reads, lists, new Set(['todo:acme:ACME-1'])), ['todo:acme:ACME-2']);
+});
+
+test('an unhidden ticket stays in Hidden with its answer, without Unhide, until the list is read again', () => {
+  const hidden = [{ key: 'ACME-2', url: '', summary: 'Two', status: 'Open' }];
+  const kept = new Map([['todo:acme:ACME-3', { project: 'acme', read_at: READ, card: { key: 'ACME-3', url: '', summary: 'Three' } }]]);
+  const rows = B.hiddenWithAnswered('acme', READ, hidden, kept);
+  assert.deepEqual(rows.map(h => [h.key, Boolean(h.answered)]), [['ACME-2', false], ['ACME-3', true]]);
+  const html = B.hiddenHtml('acme', rows, true, new Map([['todo:acme:ACME-3', { state: 'done', text: 'Back in Unsorted after the next read.' }]]));
+  assert.ok(html.includes('Back in Unsorted after the next read.'));
+  assert.equal((html.match(/data-todo-unhide/g) || []).length, 1);
+  assert.match(html, /<summary>Hidden \(1\)<\/summary>/);
+  assert.deepEqual(B.hiddenWithAnswered('acme', '2026-12-05T12:00:00Z', hidden, kept).map(h => h.key), ['ACME-2']);
+  assert.deepEqual(B.hiddenWithAnswered('beta', READ, [], kept), []);
+});
+
+test('a todo project without hidden tickets in its answer has none', () => {
+  assert.deepEqual(B.hiddenWithAnswered('acme', READ, undefined, new Map()), []);
+  assert.equal(B.hiddenHtml('acme', B.hiddenWithAnswered('acme', READ, undefined, new Map()), false, new Map()), '');
+});
+
+test('a todo press is held by the list known when its answer arrives, not the one it was pressed on', () => {
+  // A read while the press waited would otherwise make its answer stale at once.
+  const lists = [{ project: 'acme', read_at: '2026-12-05T12:00:00Z', cards: [] }];
+  const entry = { project: 'acme', read_at: READ, card: { key: 'ACME-3' } };
+  assert.deepEqual(B.asAnswered(entry, lists), { project: 'acme', read_at: '2026-12-05T12:00:00Z', card: { key: 'ACME-3' } });
+  assert.deepEqual(B.staleTodo(new Map([['todo:acme:ACME-3', B.asAnswered(entry, lists)]]), lists), []);
+  assert.equal(B.asAnswered(entry, []).read_at, '');
 });

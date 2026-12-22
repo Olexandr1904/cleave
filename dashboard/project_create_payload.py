@@ -393,7 +393,7 @@ def _jira_project(project: dict) -> tuple[str, str] | None:
 
 def jira_project_note(payload: dict[str, Any], config_dir: Path) -> dict[str, str]:
     """The note for a new organization whose Jira project another organization reads: the ticket assigned to Cleave's
-    account is in both To do columns. The tracker step's check gives it too."""
+    account is in both Unsorted columns. The tracker step's check gives it too."""
     mine = _jira_project(payload)
     if mine is None:
         return {}
@@ -409,7 +409,7 @@ def jira_project_note(payload: dict[str, Any], config_dir: Path) -> dict[str, st
         return {}
     key = payload["tracker"]["jira"]["project_key"]
     return {"tracker.jira.project_key": f"Organization {', '.join(others)} also reads {key}: your assigned tickets "
-                                        "will be listed in both To do columns."}
+                                        "will be listed in both Unsorted columns."}
 
 
 def check_against_config(payload: dict[str, Any], config_dir: Path, *, global_chat_id: str) -> dict[str, str]:

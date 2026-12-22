@@ -186,12 +186,12 @@ test('mainButtonHtml: the move as a primary button; Push anyway… on protected 
   assert.match(push, /class="reviews-btn primary is-main"[^>]*data-main-move="push"[^>]*>Push \+ reply all</);
   assert.match(push, /data-scope="acme\/app" data-number="1"/);
   assert.match(push, /data-fk="card:main:acme\/app#1"/);
-  assert.match(B.mainButtonHtml('acme/app', { ...fixed, fix: fixJob({ protected: true }) }, 'fix', 'card'),
-    /data-main-move="push"[^>]*>Push anyway \+ reply all…</);
+  assert.match(B.mainButtonHtml('acme/app', { ...fixed, fix: fixJob({ protected: true, needs_anyway: true }) }, 'fix',
+    'card'), /data-main-move="push"[^>]*>Push anyway \+ reply all…</);
   const findings = { ...fixed, fix: fixJob({ kind: 'findings' }) };  // no replies: the push alone
   assert.match(B.mainButtonHtml('acme/app', findings, 'fix', 'card'), /data-main-move="push"[^>]*>Push</);
-  assert.match(B.mainButtonHtml('acme/app', { ...findings, fix: fixJob({ kind: 'findings', protected: true }) },
-    'fix', 'card'), /data-main-move="push"[^>]*>Push anyway…</);
+  assert.match(B.mainButtonHtml('acme/app', { ...findings, fix: fixJob({ kind: 'findings', protected: true,
+    needs_anyway: true }) }, 'fix', 'card'), /data-main-move="push"[^>]*>Push anyway…</);
   assert.equal(B.mainButtonHtml('acme/app', { ...fixed, fix: fixJob({ posting: true }) }, 'fix', 'card'), '');
   assert.match(B.mainButtonHtml('acme/app', { ...fixed, fix: fixJob({ pushed: true }) }, 'fix', 'card'),
     /data-main-move="replies"[^>]*>Reply all</);
@@ -478,6 +478,42 @@ test('panelParts: each fix beside the job it belongs to, verdicts under the repo
   assert.deepEqual(B.panelParts(detail(['A'], { replies_job: 'A', fix_job: 'A' })),
     { view: 'replies', verdicts: false, fix: true });
   assert.equal(B.panelParts(detail([], {})).view, 'none');
+});
+
+test('mainButtonHtml: the push label follows needs_anyway (a failed lint, no protected file)', () => {
+  const failed = { result: 'failed', reason: 'the lint found problems', lines: [] };
+  const fixed = pr(1, { roles: ['author'], my_turns: ['answer_threads'] });
+  assert.match(B.mainButtonHtml('acme/app', { ...fixed, fix: fixJob({ protected: false, needs_anyway: true,
+    lint: failed }) }, 'fix', 'card'), /data-main-move="push"[^>]*>Push anyway \+ reply all…</);
+  assert.match(B.mainButtonHtml('acme/app', { ...fixed, fix: fixJob({ kind: 'findings', protected: false,
+    needs_anyway: true, lint: failed }) }, 'fix', 'card'), /data-main-move="push"[^>]*>Push anyway…</);
+  assert.match(B.mainButtonHtml('acme/app', { ...fixed, fix: fixJob({ protected: false, needs_anyway: false,
+    lint: { result: 'passed' } }) }, 'fix', 'card'), /data-main-move="push"[^>]*>Push \+ reply all</);
+});
+
+test('lintHtml: a failed or not run lint with its reason and every line, escaped; nothing when it passed', () => {
+  const lines = Array.from({ length: 20 }, (_, i) => `src/A${i}.kt:${i + 1}:1: <Rule> & "quote"`);
+  const failed = B.lintHtml({ result: 'failed', reason: 'the lint rewrote src/<b>.kt', lines });
+  assert.match(failed, /Lint failed: the lint rewrote src\/&lt;b&gt;\.kt/);
+  for (let i = 0; i < 20; i++) {
+    assert.ok(failed.includes(`src/A${i}.kt:${i + 1}:1: &lt;Rule&gt; &amp; &quot;quote&quot;`), i);
+  }
+  assert.ok(!failed.includes('<Rule>') && !failed.includes('<b>'));
+  const notRun = B.lintHtml({ result: 'not run', reason: 'the lint timed out', lines: [] });
+  assert.match(notRun, /Lint not run: the lint timed out/);
+  assert.ok(!notRun.includes('<pre'));  // no output: no box
+  assert.equal(B.lintHtml({ result: 'passed' }), '');
+  assert.equal(B.lintHtml(undefined), '');  // a fix stored before lint, or a repo without it
+});
+
+test('lintHtml: passed on the fix\'s changes, it counts the findings elsewhere and shows them, escaped', () => {
+  const lines = ['src/test/B.kt:3:1: <Rule> & "quote"', 'src/test/B.kt:4:1: y'];
+  const html = B.lintHtml({ result: 'passed', elsewhere: 2, lines });
+  assert.match(html, /Lint passed on the fix's changes; 2 findings elsewhere:/);
+  assert.ok(html.includes('src/test/B.kt:3:1: &lt;Rule&gt; &amp; &quot;quote&quot;\nsrc/test/B.kt:4:1: y'));
+  assert.ok(!html.includes('<Rule>'));
+  const one = B.lintHtml({ result: 'passed', elsewhere: 1, lines: lines.slice(1) });
+  assert.match(one, /Lint passed on the fix's changes; 1 finding elsewhere:/);
 });
 
 test('verdictsHtml lists each verdict, escaped', () => {

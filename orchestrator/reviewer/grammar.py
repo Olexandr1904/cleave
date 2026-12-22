@@ -91,7 +91,7 @@ class ReplyCommand:
     all_confirmed: bool = False
     questions: bool = False  # all_confirmed takes the questions too: a review button's post, never a typed one
     no_summary: bool = False
-    anyway: bool = False  # a post: whatever GitHub shows; a push: protected files too
+    anyway: bool = False  # a post: whatever GitHub shows; a push: protected files or a failed lint too
     instruction: str = ""
     all_replies: bool = False  # post_replies: every drafted reply not posted at the head (check_command expands it)
 

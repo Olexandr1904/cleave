@@ -27,17 +27,26 @@ TEXTS: dict[str, str] = {
     "head {head} · {replies} · {change}": "коміт {head} · {replies} · {change}",
     "fix: {files}, +{added} −{deleted} — not built or tested here":
         "виправлення: {files}, +{added} −{deleted} — тут не зібрано й не протестовано",
+    "fix: {files}, +{added} −{deleted} — lint passed, not built or tested here":
+        "виправлення: {files}, +{added} −{deleted} — лінт пройдено, тут не зібрано й не протестовано",
+    "fix: {files}, +{added} −{deleted} — lint passed on its changes ({findings} elsewhere), not built or tested here":
+        "виправлення: {files}, +{added} −{deleted} — лінт пройдено на його змінах ({findings} поза ними), тут не "
+        "зібрано й не протестовано",
     "no code change": "код не змінено",
     '[{scope}] Self-review findings on your PR {ref} "{title}"':
         '[{scope}] Зауваження самоперевірки у вашому PR {ref} "{title}"',
     "head {head} · {findings} · {change}": "коміт {head} · {findings} · {change}",
     'Protected files in the fix ({paths}): Cleave pushes it only on "push anyway".':
         'Захищені файли у виправленні ({paths}): Cleave запушить його лише на "push anyway".',
+    'Lint failed on the fix: {why}. Cleave pushes it only on "push anyway".':
+        'Лінт виправлення не пройшов: {why}. Cleave запушить його лише на "push anyway".',
+    "Lint not run on the fix: {why}": "Лінт виправлення не запускався: {why}",
+    "Lint findings elsewhere:": "Зауваження лінту поза змінами виправлення:",
     "Push + reply all": "Push + відповісти всім",
     "Push": "Push",
     "Diff": "Diff",
-    "Push anyway + reply all…": "Push попри захист + відповісти всім…",
-    "Push anyway…": "Push попри захист…",
+    "Push anyway + reply all…": "Push попри все + відповісти всім…",
+    "Push anyway…": "Push попри все…",
     "Reply all": "Відповісти всім",
     "Comment": "Коментувати",
     "Approve": "Схвалити",
@@ -257,6 +266,8 @@ TEXTS: dict[str, str] = {
     'The fix touches protected files ({paths}): Cleave pushes it only on "push anyway". Nothing was done.':
         'Виправлення зачіпає захищені файли ({paths}): Cleave пушить його лише на "push anyway".'
         " Нічого не зроблено.",
+    'The fix failed lint: Cleave pushes it only on "push anyway". Nothing was done.':
+        'Виправлення не пройшло лінт: Cleave пушить його лише на "push anyway". Нічого не зроблено.',
     "Already pushed as {sha}. Nothing was done.": "Уже запушено як {sha}. Нічого не зроблено.",
     "the patch is not in this job's copy": "патча немає в копії цієї задачі",
     'Head moved ({old} → {new}): nothing pushed. Reply "again" for a new run on the new head.':
@@ -354,6 +365,9 @@ TEXTS: dict[str, str] = {
         "Запушити виправлення із захищеними файлами ({paths}) у {ref}, а тоді опублікувати всі чернетки відповідей?",
     "Push the fix with protected files ({paths}) to {ref}?":
         "Запушити виправлення із захищеними файлами ({paths}) у {ref}?",
+    "Push the fix that failed lint to {ref}, then post every drafted reply?":
+        "Запушити виправлення, що не пройшло лінт, у {ref}, а тоді опублікувати всі чернетки відповідей?",
+    "Push the fix that failed lint to {ref}?": "Запушити виправлення, що не пройшло лінт, у {ref}?",
     "Checking before pushing; once the push lands, every drafted reply is posted.":
         "Перевіряю перед пушем; щойно пуш пройде, опублікую всі чернетки відповідей.",
     "This job changed no code: there is no patch.": "Ця задача не змінила коду: патча немає.",
@@ -415,6 +429,14 @@ TEXTS: dict[str, str] = {
     "the self-review's report is gone": "звіту самоперевірки вже немає",
     "no confirmed findings": "підтверджених зауважень немає",
     "no verdicts written": "вердикти не записано",
+    # runner.py: why a fix's lint failed or did not run (run.fix["lint"]); those with a field are the model's
+    "the lint found problems": "лінт знайшов проблеми",
+    "the lint found problems in the fix's files": "лінт знайшов проблеми у файлах виправлення",
+    "the lint run hit compile errors": "запуск лінту натрапив на помилки компіляції",
+    "the fix touches protected files": "виправлення зачіпає захищені файли",
+    "the PR's base is not a plain branch name": "база PR — не проста назва гілки",
+    "the build slot stayed busy": "слот збірки так і лишився зайнятим",
+    "the lint timed out": "лінт не вклався в час",
 
     # service.py: why the findings of a self-review cannot be fixed (Fix findings…, "fix")
     "no address_doc": "немає address_doc",

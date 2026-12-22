@@ -1,14 +1,16 @@
 # tests/unit/test_skillflow_messages.py
 from __future__ import annotations
+import hashlib
 from dataclasses import replace
 from pathlib import Path
 import pytest
 from orchestrator.quality_gates import GateResult
 from orchestrator.skillflow.messages import (
     READER_FAILED, READER_NOT_KEPT, READER_UNREADABLE, WROTE_CODE, cleave_stop_message, deferred_line, failed_line, header, interrupted_message,
-    no_change_message, parked_buttons, pr_message, relay, result_note, review_already, review_findings,
+    no_change_message, repo_tag, run_buttons, pr_message, relay, result_note, review_already, review_findings,
     review_held_stop, review_none,
-    review_not_made, review_passed, stop_message, waiting_message, worktree_left_line, wrote_code_message,
+    review_not_made, review_passed, stop_message, stopped_with_change, waiting_message, worktree_left_line,
+    wrote_code_message,
 )
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.planreview import Answer
@@ -16,6 +18,7 @@ from orchestrator.skillflow.status import read_turn_end
 from orchestrator.tg_i18n import fill, marked_texts, telegram_language, tr
 from orchestrator.tg_uk import TEXTS
 
+PARKED = ("approve", "drop")     # what a parked run with no moves offers
 NOW = "2026-11-16T10:00:00+00:00"
 RUN = SkillRun("r1", "acme/app", "ACME-1", "waiting", "", NOW, NOW, skill="fix-this", chat_id="-100",
                outcome="stopped: low-confidence", reason="push rejected: non-fast-forward", phase="push",
@@ -25,7 +28,47 @@ CUT = "… (cut: see the notes directory for the session's files)"
 
 def test_header_and_buttons():
     assert header(RUN) == "ACME-1 · skill run (fix-this)"
-    assert [(b.label, b.action) for b in parked_buttons("r1")] == [("Approve", "sk_ok:r1"), ("Drop", "sk_drop:r1")]
+    assert [(b.label, b.action) for b in run_buttons(RUN, PARKED, [])] == [("Approve", "sk_ok:r1"),
+                                                                          ("Drop", "sk_drop:r1")]
+
+def test_run_buttons_for_stopped_with_targets():
+    run = replace(RUN, state="stopped")
+    buttons = run_buttons(run, ("approve", "text", "drop", "unsort", "move"), ["parent"])
+    assert [b.label for b in buttons] == ["Approve", "Drop", "Back to Unsorted", "Move → parent"]
+    assert [b.action for b in buttons][2:] == ["sk_un:r1", f"sk_mv:r1:{repo_tag('parent')}"]
+
+def test_run_buttons_for_no_change():
+    run = replace(RUN, state="no_change")
+    buttons = run_buttons(run, ("text", "close", "unsort", "move"), ["parent", "web"])
+    assert [(b.label, b.action) for b in buttons] == [("Back to Unsorted", "sk_un:r1"),
+                                                      ("Move → parent", f"sk_mv:r1:{repo_tag('parent')}"),
+                                                      ("Move → web", f"sk_mv:r1:{repo_tag('web')}")]
+
+def test_move_buttons_go_two_a_row_and_six_at_most():
+    """Telegram squeezes a long row unreadably: two Move buttons a row, and the first six targets only."""
+    targets = [f"repo{n}" for n in range(1, 8)]
+    buttons = run_buttons(replace(RUN, state="stopped"), ("unsort", "move"), targets)
+    moves = [b for b in buttons if b.action.startswith("sk_mv:")]
+    assert [b.label for b in moves] == [f"Move → repo{n}" for n in range(1, 7)]
+    assert [b.row for b in moves] == [2, 2, 3, 3, 4, 4]
+    assert buttons[0].row == 1
+
+def test_run_buttons_offer_no_move_without_move():
+    assert [b.label for b in run_buttons(RUN, ("unsort",), ["parent"])] == ["Back to Unsorted"]
+
+def test_a_move_buttons_data_fits_telegrams_64_bytes():
+    run = replace(RUN, id="f" * 32)
+    [button] = run_buttons(run, ("move",), ["a-repo-id-much-longer-than-anything-telegram-could-carry-" * 3])
+    assert len(button.action.encode()) < 64 and button.action.startswith(f"sk_mv:{'f' * 32}:")
+
+def test_move_buttons_leave_out_targets_whose_tags_collide():
+    """A tap could not tell the two apart: neither is drawn."""
+    assert repo_tag("repo-72979") == repo_tag("repo-96802")
+    buttons = run_buttons(replace(RUN, state="stopped"), ("move",), ["repo-72979", "parent", "repo-96802"])
+    assert [(b.label, b.row) for b in buttons] == [("Move → parent", 2)]
+
+def test_repo_tag_is_eight_hex_characters_of_the_repos_sha1():
+    assert repo_tag("parent") == hashlib.sha1(b"parent").hexdigest()[:8] != repo_tag("web")
 
 def test_waiting_message_relays_the_text_unchanged():
     text = waiting_message(RUN, "План такий: …\nДай ок.", NOTES)
@@ -41,10 +84,11 @@ def test_stop_messages():
     assert "Approve tries this step again" in cleave_stop_message(RUN)
 
 def test_pr_message():
-    text = pr_message(RUN, [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 0, True, "")])
+    run = replace(RUN, outcome="fixed")
+    text = pr_message(run, [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 0, True, "")])
     assert "— PR opened, nothing to do now: https://github.com/acme/app/pull/5" in text
     assert "ACME-1 | fixed | needs user: no" in text and "Gates: test ok, lint ok" in text
-    assert "Gates: none configured" in pr_message(RUN, [])
+    assert "Gates: none configured" in pr_message(run, [])
 
 def test_relay_cuts_a_long_text():
     text = relay("x" * 20000, "ACME-1")
@@ -70,6 +114,10 @@ def test_a_deferral_to_another_day_names_the_day():
 def test_the_stop_condition_is_the_outcome_without_its_stopped(outcome, first):
     assert stop_message(replace(RUN, outcome=outcome), "t", NOTES).splitlines()[0] == f"{header(RUN)} {first}"
 
+def test_a_long_stop_condition_is_cut_in_the_reason_of_a_stop_with_a_change():
+    # The reason shows on the card, in /status and on the message's first line.
+    assert stopped_with_change("c" * 400) == f"the skill stopped with a change in the worktree: {'c' * 200}…"
+
 # The first line says what happened and whether the operator must act now: a long message goes out in parts, and its
 # closing line is on the last. The closing line offers only what the bot accepts in the run's state (waiting, stopped
 # and interrupted take Approve, a reply and Drop; no_change a reply only), or, where nothing does, says what Cleave
@@ -92,7 +140,7 @@ def test_the_stop_condition_is_the_outcome_without_its_stopped(outcome, first):
     (interrupted_message(RUN),
      "ACME-1 · skill run (fix-this) — interrupted by a restart at the push step; waiting for you",
      "Approve continues it; Drop ends it."),
-    (pr_message(RUN, []),
+    (pr_message(replace(RUN, outcome="fixed"), []),
      "ACME-1 · skill run (fix-this) — PR opened, nothing to do now: https://github.com/acme/app/pull/5",
      "Cleave answers no review comments on this PR."),
     (deferred_line(replace(RUN, retry_at="2026-11-16T15:30:00+00:00", reason="usage limit reached")),
@@ -130,6 +178,17 @@ def test_a_no_change_without_a_worktree_says_so():
                                      " to do now", "No worktree at /data/wt/ACME-1."]
     assert text.splitlines()[-2] == f"Notes: {NOTES}"
     assert "No worktree" not in no_change_message(run, "t", NOTES)
+
+@pytest.mark.parametrize("offers, closing", [
+    ((), "A reply resumes the session with what you add."),
+    (("text", "close"), "A reply resumes the session with what you add."),
+    (("text", "close", "unsort"), "A reply resumes the session with what you add; Back to Unsorted returns the"
+                                  " ticket."),
+    (("text", "close", "unsort", "move"), "A reply resumes the session with what you add; Back to Unsorted returns"
+                                          " the ticket, Move sends it to another repo."),
+], ids=["no-buttons", "no-moves", "unsort", "unsort-and-move"])
+def test_a_no_change_closing_line_names_its_buttons(offers, closing):
+    assert no_change_message(replace(RUN, outcome="fixed"), "t", NOTES, offers=offers).splitlines()[-1] == closing
 
 @pytest.mark.parametrize("outcome, first", [
     ("_stopped_: low-confidence", "— stopped, waiting for you: low-confidence"),
@@ -233,12 +292,12 @@ def test_cleave_stop_keeps_its_reason(run, catalogue_uk):
 
 def test_buttons_are_translated(catalogue_uk):
     with telegram_language("uk"):
-        assert [b.label for b in parked_buttons("r1")] != ["Approve", "Drop"]
+        assert [b.label for b in run_buttons(RUN, PARKED, [])] != ["Approve", "Drop"]
 
 
 # --- a standalone run: made with no staged side, so no comparison message comes ---
 
-STANDALONE = replace(RUN, standalone=True)
+STANDALONE = replace(RUN, standalone=True, outcome="fixed")
 GATES = [GateResult("test", "t", 0, True, ""), GateResult("lint", "l", 1, False, "")]
 PROBLEMS = ["move to In Review failed: HTTPError", '"PR opened" comment failed: TimeoutError']
 FIRST = "ACME-1 · skill run (fix-this) —"
@@ -250,7 +309,7 @@ def test_a_run_stored_as_compared_gets_a_standalone_runs_messages():
     for build in (lambda r: result_note(replace(r, outcome="fixed"), "The report.", NOTES),
                   lambda r: no_change_message(replace(r, outcome="no app fix"), "The report.", NOTES),
                   lambda r: failed_line(replace(r, reason="internal error: KeyError")),
-                  lambda r: pr_message(r, GATES, tracker=PROBLEMS, reviewed=True)):
+                  lambda r: pr_message(replace(r, outcome="fixed"), GATES, tracker=PROBLEMS, reviewed=True)):
         assert build(RUN) == build(STANDALONE)
 
 
@@ -320,6 +379,73 @@ def test_a_standalone_pr_message_after_writes_a_restart_cut():
         "Tracker: the writes were cut by a restart; check the ticket\n"
         "Cleave answers no review comments on this PR.\n"
         "Check the ticket and make only the write that is missing: Cleave does not try them again.")
+
+
+# --- a run published from the skill's stop: the status is left, and the ticket's update is left to the operator ---
+
+STOPPED = replace(STANDALONE, outcome="stopped: too-large", status_line="ACME-1 | stopped: too-large | needs user: yes")
+UPDATE = 'Rename the ticket to "Measure …".'
+UPDATE_LEFT = f"{FIRST} PR opened, ticket update left to you: {PR}"
+WRITES_LEFT = f"{FIRST} PR opened, tracker writes left to you: {PR}"
+ABOVE = f"{STOPPED.status_line}\nGates: test ok, lint exit 1"
+LEFT = ('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
+        " stopped (too-large).")
+STATUS_LEFT = "Tracker: the status is left as it is: the skill stopped (too-large)."
+SUGGESTED = f"Suggested ticket update (make it by hand):\n{UPDATE}"
+UNREAD = "The suggested ticket update could not be read."
+NO_REVIEW = "Cleave answers no review comments on this PR."
+COMMENT_BY_HAND = ('Make the "PR opened" comment by hand, with ticket-comment.md from the notes, and leave the status:'
+                   " the PR is not the whole ticket. Cleave does not try it again.")
+COMMENT_IF_MISSING = ('Check the ticket and make the "PR opened" comment, with ticket-comment.md from the notes, only if'
+                      " it is missing; leave the status: the PR is not the whole ticket.")
+STOP_CASES = [
+    ([], False, UPDATE, f"{UPDATE_LEFT}\n{ABOVE}\n{LEFT}\n{SUGGESTED}\n{NO_REVIEW}"),
+    (None, False, UPDATE, f"{UPDATE_LEFT}\n{ABOVE}\nTracker: none configured.\n{SUGGESTED}\n{NO_REVIEW}"),
+    (PROBLEMS[1:], False, UPDATE,
+     f'{WRITES_LEFT}\n{ABOVE}\nTracker: "PR opened" comment failed: TimeoutError\n{STATUS_LEFT}\n{SUGGESTED}\n'
+     f"{NO_REVIEW}\n{COMMENT_BY_HAND}"),
+    ([CUT_WRITES], True, UPDATE,
+     f"{WRITES_LEFT}\n{ABOVE}\nTracker: {CUT_WRITES}\n{STATUS_LEFT}\n{SUGGESTED}\n{NO_REVIEW}\n{COMMENT_IF_MISSING}"),
+    ([], False, "", f"{UPDATE_LEFT}\n{ABOVE}\n{LEFT}\n{UNREAD}\n{NO_REVIEW}"),
+]
+
+
+@pytest.mark.parametrize("tracker, cut, update, expected", STOP_CASES,
+                         ids=["comment made", "no tracker", "comment failed", "writes cut", "update unread"])
+def test_a_published_stops_pr_message_leaves_the_status_and_the_tickets_update_to_you(tracker, cut, update, expected):
+    assert pr_message(STOPPED, GATES, tracker=tracker, cut=cut, update=update) == expected
+
+
+def test_a_published_stop_with_no_condition_names_none(catalogue_uk):
+    # A bare "ACME-1 | stopped | …" status line: the skill named no condition.
+    bare = replace(STOPPED, outcome="stopped", status_line="ACME-1 | stopped | needs user: yes")
+
+    def built():
+        return [pr_message(bare, GATES, tracker=[], update=UPDATE),
+                pr_message(bare, GATES, tracker=PROBLEMS[1:], update=UPDATE)]
+    made, failed = built()
+    assert ('\nTracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
+            " stopped.\n") in made
+    assert "\nTracker: the status is left as it is: the skill stopped.\n" in failed
+    with telegram_language("uk"):
+        ukrainian = built()
+    for en, uk in zip([made, failed], ukrainian):
+        assert "()" not in en and "()" not in uk
+        assert {line for line, other in zip(en.splitlines(), uk.splitlines()) if line == other} <= {bare.status_line}
+
+
+def test_in_ukrainian_a_published_stops_lines_are_translated_and_the_update_is_the_models(catalogue_uk):
+    def built():
+        return [pr_message(STOPPED, GATES, tracker=[tr(t) for t in tracker] if tracker else tracker, cut=cut,
+                           update=update) for tracker, cut, update, _ in STOP_CASES]
+    english = built()
+    with telegram_language("uk"):
+        ukrainian = built()
+    assert marked_texts(ukrainian[0]) == [UPDATE]
+    for en, uk in zip(english, ukrainian):
+        assert len(en.splitlines()) == len(uk.splitlines())
+        assert {line for line, other in zip(en.splitlines(), uk.splitlines()) if line == other} <= {
+            STOPPED.status_line}
 
 
 def test_in_ukrainian_a_standalone_runs_lines_are_translated(catalogue_uk):

@@ -9,12 +9,13 @@ from integrations.base.notifier import Button
 from orchestrator.reviewer.db import connect
 from orchestrator.reviewer.messages import MESSAGE_LIMIT, split_message
 from orchestrator.skillflow.chat import SendError, SkillChat, run_subject
-from orchestrator.skillflow.messages import parked_buttons
+from orchestrator.skillflow.messages import run_buttons
 from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.store import SkillStore
 from orchestrator.tg_i18n import model_text, telegram_language
 from tests.unit.live_rig import live_rig
 
+PARKED = ("approve", "drop")     # what a parked run with no moves offers
 T0 = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
 TOKEN_TEXT = "Unauthorized: bot0000:not-a-real-token"
 
@@ -75,7 +76,7 @@ def boom(*args, **kwargs):
 
 
 async def test_send_anchors_every_part_and_buttons_go_on_the_last(rig):
-    ids = await rig.chat.send(rig.run, "a\n" * 5000, parked_buttons(rig.run.id))
+    ids = await rig.chat.send(rig.run, "a\n" * 5000, run_buttons(rig.run, PARKED, []))
     assert len(rig.notifier.sent) >= 2
     assert [m.buttons is not None for m in rig.notifier.sent] == [False] * (len(rig.notifier.sent) - 1) + [True]
     assert all(rig.store.anchor("-100", m.message_id) == rig.run.id for m in rig.notifier.sent)
@@ -139,13 +140,13 @@ async def test_a_failed_delete_is_logged_and_the_send_still_raises(rig, monkeypa
     assert "not-a-real-token" not in caplog.text
 
 async def test_a_blank_part_is_not_sent(rig):
-    ids = await rig.chat.send(rig.run, "a" + "\n" * 8000 + "b", parked_buttons(rig.run.id))
+    ids = await rig.chat.send(rig.run, "a" + "\n" * 8000 + "b", run_buttons(rig.run, PARKED, []))
     assert [m.text.strip() for m in rig.notifier.sent] == ["a", "b"]
     assert [m.buttons is not None for m in rig.notifier.sent] == [False, True]
     assert ids == [m.message_id for m in rig.notifier.sent]
 
 async def test_a_text_of_blank_parts_sends_nothing(rig):
-    assert await rig.chat.send(rig.run, "\n" * 8000 + " " * 5000, parked_buttons(rig.run.id)) == []
+    assert await rig.chat.send(rig.run, "\n" * 8000 + " " * 5000, run_buttons(rig.run, PARKED, [])) == []
     assert rig.notifier.sent == []
 
 THREE_PARTS = "a\n" * 5000
@@ -153,7 +154,7 @@ THREE_PARTS = "a\n" * 5000
 async def test_send_skips_the_parts_already_sent(rig):
     parts = split_message(THREE_PARTS, MESSAGE_LIMIT)
     assert len(parts) == 3
-    ids = await rig.chat.send(rig.run, THREE_PARTS, parked_buttons(rig.run.id), skip=1)
+    ids = await rig.chat.send(rig.run, THREE_PARTS, run_buttons(rig.run, PARKED, []), skip=1)
     assert [m.text for m in rig.notifier.sent] == parts[1:] and ids == [m.message_id for m in rig.notifier.sent]
     assert [m.buttons is not None for m in rig.notifier.sent] == [False, True]
 
@@ -297,7 +298,7 @@ def lrig(tmp_path):
 
 async def test_a_runs_question_then_its_pr_message_are_one_chain(lrig):
     chat, live, tg, run = lrig.chat, lrig.live, lrig.tg, lrig.run
-    await chat.adopt(run, [1001], "question", parked_buttons(run.id))
+    await chat.adopt(run, [1001], "question", run_buttons(run, PARKED, []))
     assert await chat.note(run, "Approved — the session goes on.")
     run.pr_url = "https://github.com/acme-org/acme-app/pull/412"
     await chat.adopt(run, [1002], "PR opened", None)
@@ -308,16 +309,16 @@ async def test_a_runs_question_then_its_pr_message_are_one_chain(lrig):
 
 
 async def test_a_message_is_adopted_in_the_parts_send_sends(lrig):
-    ids = await lrig.chat.send(lrig.run, THREE_PARTS, parked_buttons(lrig.run.id))
-    await lrig.chat.adopt(lrig.run, ids, THREE_PARTS, parked_buttons(lrig.run.id))
+    ids = await lrig.chat.send(lrig.run, THREE_PARTS, run_buttons(lrig.run, PARKED, []))
+    await lrig.chat.adopt(lrig.run, ids, THREE_PARTS, run_buttons(lrig.run, PARKED, []))
     row = lrig.live.row("7", "acme/app:ACME-512")
     assert row.parts == [text for _, text, _ in lrig.tg.sent] and row.message_ids == ids
-    assert row.buttons == parked_buttons(lrig.run.id) and lrig.tg.edits == []
+    assert row.buttons == run_buttons(lrig.run, PARKED, []) and lrig.tg.edits == []
 
 
 async def test_a_note_with_a_line_break_or_too_long_is_refused(lrig):
     chat, run = lrig.chat, lrig.run
-    await chat.adopt(run, [1001], "question", parked_buttons(run.id))
+    await chat.adopt(run, [1001], "question", run_buttons(run, PARKED, []))
     assert not await chat.note(run, "Dropped.\nNothing was pushed.")
     assert not await chat.note(run, "x" * 201)
     assert lrig.tg.edits == [] and lrig.live.row("7", "acme/app:ACME-512").log == []
@@ -334,7 +335,7 @@ async def test_a_note_never_lands_in_a_jobs_message(lrig):
 async def test_settle_keeps_drop_alone_until_the_run_cannot_be_dropped(lrig):
     chat, run = lrig.chat, lrig.run
     run.ask_message_ids = [1001]
-    await chat.adopt(run, [1001], "question", parked_buttons(run.id))
+    await chat.adopt(run, [1001], "question", run_buttons(run, PARKED, []))
     other = lrig.store.add_run("acme/app", "ACME-512", T0.isoformat(), chat_id="7")
     await chat.settle(other)                     # another run's: the live message is not its own
     assert lrig.tg.edits == []
@@ -360,7 +361,7 @@ async def test_settle_gives_no_button_to_a_message_that_did_not_ask(lrig):
 
 async def test_without_a_layer_nothing_is_live(lrig):
     chat = SkillChat(lrig.tg, lrig.store, now=lambda: T0)
-    await chat.adopt(lrig.run, [1001], "question", parked_buttons(lrig.run.id))
+    await chat.adopt(lrig.run, [1001], "question", run_buttons(lrig.run, PARKED, []))
     assert not await chat.note(lrig.run, "Approved — the session goes on.")
     await chat.settle(lrig.run)
     assert lrig.live.row("7", "acme/app:ACME-512") is None and lrig.tg.edits == []

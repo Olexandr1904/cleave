@@ -16,7 +16,7 @@ import { eventsFor, mainCommand, offeredEvent, prActions, resolveCommand, sugges
 import { esc, fmtIso, timeAgo } from './helpers.js';
 import {
   COLUMNS, againConfirm, avatarsHtml, boardColumns, boardTiles, buttonsHtml, candidatesHtml, cardHtml, cardTitle,
-  columnOf, findingsScale, jobLineHtml, mainButtonHtml, mergeHtml, moveText, notInvolved, panelParts,
+  columnOf, findingsScale, jobLineHtml, lintHtml, mainButtonHtml, mergeHtml, moveText, notInvolved, panelParts,
   pickedReviewers, postLinkHtml, resultLineHtml, searchPlaceholder, ticketLinkHtml, verdictsHtml,
 } from './reviews-board.js';
 
@@ -413,8 +413,8 @@ function verdictsSectionHtml(detail) {
     verdictsHtml(detail.verdicts));
 }
 
-// A fix job's fix (address or findings): its files, the protected ones, whether it was pushed, and the patch.
-// Pushing is done here or by replying "push" in Telegram.
+// A fix job's fix (address or findings): its files, the protected ones, its lint, whether it was pushed, and the
+// patch. Pushing is done here or by replying "push" in Telegram.
 function fixHtml(detail) {
   const fix = detail.fix;
   if (!fix) return '';
@@ -423,11 +423,15 @@ function fixHtml(detail) {
   const pushed = detail.pushed_sha
     ? `Pushed <code>${esc(detail.pushed_sha.slice(0, 9))}</code>` : 'Not pushed yet: push here or in Telegram.';
   const guarded = fix.protected.length
-    ? `<div class="review-body">Protected files, never pushed: ${esc(fix.protected.join(', '))}</div>` : '';
+    ? `<div class="review-body">Protected files, pushed only on "push anyway": ${esc(fix.protected.join(', '))}</div>` : '';
   const patch = detail.fix_patch == null ? '' : details('patch', false, 'Patch',
     `<pre class="report-content">${esc(detail.fix_patch)}</pre>`, 'review-raw');
-  return section('Fix', fix.files.length, `<div class="reviews-sub">${pushed} · not built or tested by Cleave</div>
-    ${guarded}${actionBarHtml('fix', prActions(detail).fix)}<div class="reviews-table-wrap"><table class="review-jobs">
+  const linted = !fix.lint || fix.lint.result !== 'passed' ? ''
+    : fix.lint.elsewhere ? 'lint passed on its changes, ' : 'lint passed, ';
+  const checked = `${linted}not built or tested by Cleave`;
+  return section('Fix', fix.files.length, `<div class="reviews-sub">${pushed} · ${checked}</div>
+    ${guarded}${lintHtml(fix.lint)}${actionBarHtml('fix', prActions(detail).fix)}
+    <div class="reviews-table-wrap"><table class="review-jobs">
     <thead><tr><th>File</th><th>Added</th><th>Deleted</th></tr></thead><tbody>${rows}</tbody></table></div>${patch}`);
 }
 
@@ -814,8 +818,9 @@ async function onPrMove(view, btn) {
   dialog.querySelector('#dlg-cancel')?.focus();  // Enter on the button behind it would open a second one
 }
 
-// A card's or the panel header's main button: a move on the forge (onPrMove), or Cleave's: the PR's detail, read at the
-// click, gives its command (mainCommand). A push of protected files and a post of the review ask first.
+// A card's or the panel header's main button: a move on the forge (onPrMove), or Cleave's: the PR's detail, read at
+// the click, gives its command (mainCommand). A push anyway (protected files or a failed lint) and a post of the
+// review ask first.
 async function onMainButton(view, btn) {
   if (running.has(rowKey(btn.dataset.scope, Number(btn.dataset.number)))) {
     busy({ scope: btn.dataset.scope, number: Number(btn.dataset.number) });

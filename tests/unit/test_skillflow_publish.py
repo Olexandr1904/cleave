@@ -29,6 +29,12 @@ def ready(tmp_path, texts=(FIXED, "Committed."), **kwargs):
     return rig
 
 
+def fix_turns_commit(rig, *calls):
+    """Each of the turns `calls` (by index) commits: it moves the worktree's HEAD to a sha of its own."""
+    for call in calls:
+        rig.llm.after_call[call] = lambda sha=str(call) * 40: setattr(rig.checkout, "sha", sha)
+
+
 def raising(error):
     async def call(*args, **kwargs):
         raise error
@@ -92,10 +98,12 @@ async def test_a_failing_gate_goes_back_to_the_session(tmp_path):
 async def test_gates_that_keep_failing_stop_the_run(tmp_path):
     rig = Rig(tmp_path, texts=[FIXED, "Committed.", "Tried.", "Tried again."], gates={"test": "echo FAILED LoginTest; exit 1"})
     rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")] * 3; rig.write_description("d")
+    fix_turns_commit(rig, 2, 3)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round) == ("stopped", "gates", 2)
     assert run.reason == "gates still failing after 2 rounds: test" and len(rig.llm.calls) == 4
     assert "FAILED LoginTest" in rig.notifier.sent[-1].text and rig.vcs.opened == []
+    assert "Tried again." in rig.notifier.sent[-1].text
 
 async def test_approve_after_failing_gates_runs_them_again_without_a_session(tmp_path):
     rig = Rig(tmp_path, texts=[FIXED, "Committed."], gates={"test": "test -f fixed.flag"}, gate_rounds=0)
@@ -307,6 +315,7 @@ async def test_gates_taken_again_check_the_tree_first(tmp_path):
 async def test_a_usage_limit_in_a_fix_turn_keeps_its_round(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", QuotaExhaustedError("l", retry_at=None), "Tried."],
                 gates={"test": "false"})
+    fix_turns_commit(rig, 3)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round) == ("deferred", "gates", 1)
     rig.clock.advance(hours=2)
@@ -451,6 +460,7 @@ async def test_a_cut_fix_turns_uncommitted_edit_is_never_what_the_gates_judge(tm
 async def test_approve_on_gates_checks_and_gates_again_with_all_the_rounds_and_no_commit_turn(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried.", "Tried again.", "Third.", "Fourth."],
                 gates={"test": "false"})
+    fix_turns_commit(rig, 2, 3, 4, 5)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round, len(rig.llm.calls)) == ("stopped", "gates", 2, 4)
     rig.store.claim(run.id, ("stopped",), NOW, "queued")
@@ -464,6 +474,7 @@ async def test_the_fake_tests_gate_goes_through_the_fix_loop_and_stops(tmp_path)
     test.parent.mkdir(parents=True)
     test.write_text('val source = File("app/src/main/java/Login.kt").readText()\n')
     rig.checkout.files = ["app/src/test/LoginTest.kt"]
+    fix_turns_commit(rig, 2, 3)
     run = await rig.go()
     assert (run.state, run.phase, run.gate_round, len(rig.llm.calls)) == ("stopped", "gates", 2, 4)
     assert run.reason == "gates still failing after 2 rounds: fake-tests"
@@ -555,10 +566,47 @@ async def test_a_token_in_a_gates_output_is_masked_in_the_stop_message(tmp_path)
     assert run.state == "stopped" and "remote https://x:***@github.com" in rig.notifier.sent[-1].text
     assert all(TOKEN not in m.text for m in rig.notifier.sent)
 
+async def test_a_token_across_a_cut_of_a_gates_output_is_masked_whole(tmp_path):
+    # A token starts 295 characters into a finding line (cut at 300), and the output's last 600 characters start
+    # inside another: cut before it is masked, its part on the kept side would show.
+    command = f"printf 'a.kt:1:1: %0285d%s end\\n%0585d%s%0585d' 0 '{TOKEN}' 0 '{TOKEN}' 0; exit 1"
+    rig = ready(tmp_path, gates={"test": command}, gate_rounds=0)
+    run = await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert run.state == "stopped" and f"a.kt:1:1: {'0' * 285}*** e" in text
+    assert TOKEN[:5] not in text and TOKEN[10:] not in text          # "ghp_n" and "real_token"
+
+async def test_a_token_in_a_fix_turns_answer_is_masked_in_the_stop_message(tmp_path):
+    # The session quotes the gate's output back in its answer, and its fix turn commits nothing.
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", f"Not mine: remote https://x:{TOKEN}@github.com"],
+                gates={"test": f"echo remote https://x:{TOKEN}@github.com; exit 1"})
+    run = await rig.go()
+    assert run.reason == "gates still failing: test; the fix turn committed nothing"
+    assert "Not mine: remote https://x:***@github.com" in rig.notifier.sent[-1].text
+    assert all(TOKEN not in m.text for m in rig.notifier.sent)
+
+async def test_a_token_in_a_gates_output_is_masked_in_the_fix_request(tmp_path):
+    output = tmp_path / "test.txt"          # read by the gate: its command, which the session runs, holds no token
+    output.write_text(f"remote https://x:{TOKEN}@github.com\n")
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Tried."], gates={"test": f"cat {output}; exit 1"})
+    await rig.go()
+    prompt = rig.llm.calls[2]["prompt"]
+    assert "remote https://x:***@github.com" in prompt and TOKEN not in prompt
+
+async def test_a_token_in_a_fix_turns_answer_is_masked_when_the_commit_check_fails(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", f"Tried: remote https://x:{TOKEN}@github.com"],
+                gates={"test": "false"})
+    rig.checkout.states = [("ACME-1-fix", ""), ("ACME-1-fix", "not committed: M a.kt")]
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit", "commit check failed: not committed: M a.kt")
+    assert "Tried: remote https://x:***@github.com" in rig.notifier.sent[-1].text
+    assert all(TOKEN not in m.text for m in rig.notifier.sent)
+
 async def test_approve_on_commit_asks_for_the_commit_again_and_gives_the_rounds_again(tmp_path):
     rig = ready(tmp_path, texts=[FIXED, "Committed.", "Could not commit.", "Committed now.", "Tried.", "Again."],
                 gates={"test": "false"})
     rig.checkout.states = [("ACME-1-fix", ""), ("ACME-1-fix", "not committed: M a.kt"), ("ACME-1-fix", "")]
+    fix_turns_commit(rig, 4, 5)
     run = await rig.go()                                   # commit ok, gates fail, fix turn, its check fails
     assert (run.state, run.phase, run.gate_round, len(rig.llm.calls)) == ("stopped", "commit", 1, 3)
     rig.store.claim(run.id, ("stopped",), NOW, "queued")
@@ -947,3 +995,291 @@ async def test_a_standalone_run_on_a_reviewed_repo_leaves_its_pr_to_reviewer_mod
     rig.runner._repos[SCOPE] = replace(rig.repo, reviewed=True)
     await rig.go()
     assert "Next: reviewer mode takes the PR from here" in rig.notifier.sent[-1].text
+
+
+# --- the gate loop: a fix turn that commits nothing ends it; finding lines first ---
+
+async def test_a_fix_turn_that_commits_nothing_stops_at_once(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Out of scope: not mine to fix."],
+                gates={"test": "echo FAILED LoginTest; exit 1"})
+    run = await rig.go()
+    assert (run.state, run.phase) == ("stopped", "gates")
+    assert run.reason == "gates still failing: test; the fix turn committed nothing" and len(rig.llm.calls) == 3
+    text = rig.notifier.sent[-1].text
+    assert "FAILED LoginTest" in text and "Out of scope: not mine to fix." in text
+
+async def test_a_flaky_gate_passes_when_run_again_after_a_fix_turn_with_no_commit(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Nothing to fix."],
+                gates={"test": "test -f once.flag || { touch once.flag; exit 1; }"})
+    run = await rig.go()
+    assert run.state == "pr_open" and len(rig.llm.calls) == 3
+
+async def test_approve_after_a_fix_turn_that_committed_nothing_gives_a_fix_turn_again(tmp_path):
+    rig = ready(tmp_path, texts=[FIXED, "Committed.", "Out of scope.", "Fixed."], gates={"test": "test -f fixed.flag"})
+    run = await rig.go()
+    assert (run.state, run.phase, len(rig.llm.calls)) == ("stopped", "gates", 3)
+    rig.llm.after_call[3] = lambda: (rig.worktree / "fixed.flag").touch()
+    rig.store.claim(run.id, ("stopped",), NOW, "queued")
+    run = await rig.go()
+    assert run.state == "pr_open" and len(rig.llm.calls) == 4
+
+async def test_the_stop_message_puts_finding_lines_first(tmp_path):
+    output = tmp_path / "lint.txt"                       # read by the gate: its command must not show the finding
+    output.write_text("/w/app/src/Foo.kt:428:34: Argument should be on a separate line [ArgumentListWrapping]\n"
+                      + "z" * 2000)
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    run = await rig.go()
+    assert run.state == "stopped" and "Foo.kt:428:34" in rig.notifier.sent[-1].text
+
+async def test_finding_lines_in_the_stop_message_are_bounded(tmp_path):
+    lines = [f"src/F{i}.kt:{i}:1: x [Rule]" for i in range(100)]
+    lines[0] += " " + "y" * 400                          # a finding longer than the cut
+    output = tmp_path / "lint.txt"
+    output.write_text("\n".join(lines) + "\n")
+    gate = f"cat {output}; exit 1"
+    rig = ready(tmp_path, gates={"lint": gate}, gate_rounds=0)
+    await rig.go()
+    text = rig.notifier.sent[-1].text
+    tail = output.read_text().rstrip()[-600:]
+    block = text.split(f"lint: `{gate}` exited 1\n")[1].split(tail)[0].splitlines()
+    assert block == [line[:300] for line in lines[:20]]
+
+async def test_a_finding_line_in_the_end_of_the_output_is_not_listed_again(tmp_path):
+    output = tmp_path / "lint.txt"
+    output.write_text("z" * 2000 + "\nsrc/Foo.kt:1:1: x [Rule]\n")
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    run = await rig.go()
+    assert run.state == "stopped" and rig.notifier.sent[-1].text.count("src/Foo.kt:1:1: x [Rule]") == 1
+
+async def test_the_cut_first_line_of_a_gates_output_is_not_a_finding(tmp_path):
+    # A gate's output is kept from its last 4000 characters on: its first line there is cut, here from
+    # "src/Foo.kt:12:3: x", and would name the wrong file.
+    tail = "o.kt:12:3: x\nsrc/Bar.kt:1:1: y\n"
+    tail += "z" * (3999 - len(tail)) + "\n"
+    output = tmp_path / "lint.txt"
+    output.write_text("src/Fo" + tail)
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert "src/Bar.kt:1:1: y" in text and "o.kt:12:3: x" not in text
+
+async def test_a_finding_line_split_by_the_tails_cut_is_not_listed_with_a_cut_number(tmp_path):
+    # The last 600 characters start inside "src/Foo.kt:123:4": its start, "src/Foo.kt:1", names a wrong line.
+    output = tmp_path / "lint.txt"
+    output.write_text("z" * 1000 + "\nsrc/Foo.kt:1" + "23:4: x [Rule]\n" + "y" * 585 + "\n")
+    rig = ready(tmp_path, gates={"lint": f"cat {output}; exit 1"}, gate_rounds=0)
+    await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert "23:4: x [Rule]" in text and "src/Foo.kt:1" not in text
+
+
+# --- a published skill stop: the commit turn writes the ticket's comment and update ---
+
+TOO_LARGE = "ACME-1 | stopped: too-large | tested: partial | review: - | needs user: yes"
+
+
+COMMENT = "Adds a measurement of the store's creation. The ANR is not fixed."
+UPDATE = 'Rename the ticket to "Measure …".'
+
+
+def ticket_file(rig, name, text):
+    """A file beside the PR description."""
+    (rig.notes / name).write_text(text)
+
+
+def commit_turn_writes(rig, write):
+    """`write(rig)` is what the commit turn (the session's second call) writes beside the PR description."""
+    rig.llm.after_call[1] = lambda: write(rig)
+
+
+def writes_ticket_files(rig, comment=COMMENT, update=UPDATE):
+    commit_turn_writes(rig, lambda rig: (ticket_file(rig, "ticket-comment.md", comment),
+                                         ticket_file(rig, "ticket-update.md", update)))
+
+
+async def approve_the_stop(rig):
+    """The skill stops with a change in the worktree, and Approve on that park queues the publish steps."""
+    from orchestrator.skillflow.replies import SkillReplies
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    run = await rig.go()
+    assert (run.state, run.phase) == ("stopped", "commit")
+    await replies.handle_callback("sk_ok", run.id, run.chat_id, rig.notifier.sent[-1].message_id)
+
+
+async def approve_a_stop_with_a_change(rig):
+    """The skill stops with a change in the worktree; Approve on that park runs the publish steps."""
+    await approve_the_stop(rig)
+    return await rig.go()
+
+
+async def test_a_published_stop_writes_the_tickets_comment_and_update_and_goes_on_to_its_gates(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    prompt = rig.llm.calls[1]["prompt"]
+    assert f"`{rig.notes / 'ticket-comment.md'}`" in prompt and f"`{rig.notes / 'ticket-update.md'}`" in prompt
+    assert run.state == "pr_open" and "Gates: test ok" in rig.notifier.sent[-1].text
+
+
+def _symlinked(rig, name):
+    secret = rig.checkout.path.parent.parent / ".env"   # the rig's secret path, outside the notes directory
+    secret.write_text(f"GITHUB_TOKEN={TOKEN}\n")
+    (rig.notes / name).symlink_to(secret)
+
+
+@pytest.mark.parametrize("write, reason", [
+    (lambda rig: None, "the ticket comment file is missing"),
+    (lambda rig: ticket_file(rig, "ticket-comment.md", "  \n"), "the ticket comment file is missing"),
+    (lambda rig: ticket_file(rig, "ticket-comment.md", "c"), "the ticket update file is missing"),
+    (lambda rig: (ticket_file(rig, "ticket-comment.md", "c"), ticket_file(rig, "ticket-update.md", "\n")),
+     "the ticket update file is missing"),
+    (lambda rig: _symlinked(rig, "ticket-comment.md"), "the ticket comment file is a symlink"),
+    (lambda rig: (ticket_file(rig, "ticket-comment.md", "c"), _symlinked(rig, "ticket-update.md")),
+     "the ticket update file is a symlink"),
+], ids=["no-comment", "blank-comment", "no-update", "blank-update", "symlinked-comment", "symlinked-update"])
+async def test_a_published_stop_without_the_tickets_comment_or_update_stops_in_the_commit_step(tmp_path, write, reason):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    commit_turn_writes(rig, write)
+    run = await approve_a_stop_with_a_change(rig)
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit", f"commit check failed: {reason}")
+    assert pushes(rig) == 0 and rig.vcs.opened == [] and all(TOKEN not in m.text for m in rig.notifier.sent)
+
+
+async def test_a_fixed_run_is_asked_for_no_ticket_comment_or_update(tmp_path):
+    rig = ready(tmp_path, gates={"test": "true"})
+    run = await rig.go()
+    assert run.state == "pr_open" and "ticket-comment.md" not in rig.llm.calls[1]["prompt"]
+    assert "ticket-update.md" not in rig.llm.calls[1]["prompt"]
+
+
+# --- a published skill stop: the status is left, the ticket gets what the PR does, the operator its update ---
+
+SUGGESTED = f"Suggested ticket update (make it by hand):\n{UPDATE}"
+STATUS_LEFT = "Tracker: the status is left as it is: the skill stopped (too-large)."
+
+
+async def test_a_published_stop_leaves_the_status_and_comments_what_the_pr_does(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}\n\n{COMMENT}")])
+    text = rig.notifier.sent[-1].text
+    assert SUGGESTED in text and "PR opened, ticket update left to you: " + PR_URL in text
+    assert ('Tracker: the "PR opened" comment is made with what the PR does; the status is left as it is: the skill'
+            " stopped (too-large).") in text
+
+async def test_a_token_in_the_tickets_comment_or_update_is_masked(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig, comment=f"remote https://x:{TOKEN}@github.com",
+                        update=f"Say: remote https://x:{TOKEN}@github.com")
+    await approve_a_stop_with_a_change(rig)
+    assert rig.tracker.comments == [("ACME-1", f"PR opened: {PR_URL}\n\nremote https://x:***@github.com")]
+    assert "Say: remote https://x:***@github.com" in rig.notifier.sent[-1].text
+    assert all(TOKEN not in m.text for m in rig.notifier.sent)
+
+async def test_a_long_tickets_comment_and_update_are_cut_once_masked(tmp_path):
+    # 3000 characters each, with a token across the cut at 2000: cut before it is masked, its kept part would show.
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig, comment="c" * 1995 + TOKEN + "c" * 985, update="u" * 1995 + TOKEN + "u" * 985)
+    await approve_a_stop_with_a_change(rig)
+    assert rig.tracker.comments == [("ACME-1", f"PR opened: {PR_URL}\n\n" + "c" * 1995 + "***cc…")]
+    text = rig.notifier.sent[-1].text
+    assert "u" * 1995 + "***uu…\n" in text and "uuu…" not in text and TOKEN[:5] not in text
+
+async def test_a_published_stop_with_no_tracker_still_gets_the_suggested_update(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    rig.tracker = None
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    text = rig.notifier.sent[-1].text
+    assert run.state == "pr_open" and f"Tracker: none configured.\n{SUGGESTED}" in text
+
+async def test_a_published_stops_failed_comment_is_left_to_you_and_nothing_is_moved(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    rig.tracker.add_comment = raising(RuntimeError("tracker said no"))
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    text = rig.notifier.sent[-1].text
+    assert (run.state, rig.tracker.transitions) == ("pr_open", [])
+    assert "PR opened, tracker writes left to you: " + PR_URL in text
+    assert f'Tracker: "PR opened" comment failed: RuntimeError\n{STATUS_LEFT}\n{SUGGESTED}' in text
+    assert text.endswith('\nMake the "PR opened" comment by hand, with ticket-comment.md from the notes, and leave the'
+                         " status: the PR is not the whole ticket. Cleave does not try it again.")
+
+async def test_a_stale_tickets_comment_and_update_never_pass_the_commit_check(tmp_path):
+    # An earlier run of the ticket left both, the update as a symlink; this commit turn writes only the description.
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    ticket_file(rig, "ticket-comment.md", "Stale."); _symlinked(rig, "ticket-update.md")
+    run = await approve_a_stop_with_a_change(rig)
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit",
+                                                  "commit check failed: the ticket comment file is missing")
+    link, secret = rig.notes / "ticket-update.md", rig.checkout.path.parent.parent / ".env"
+    assert not link.is_symlink() and secret.read_text() == f"GITHUB_TOKEN={TOKEN}\n"     # the link went, not its target
+    assert pushes(rig) == 0 and tracker_writes(rig) == ([], [])
+
+async def test_a_ticket_file_swapped_for_a_symlink_after_the_check_publishes_nothing_of_its_target(tmp_path):
+    # The commit check refuses a symlink; the readers of the tracker comment and the PR message never follow one either.
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+    push = rig.checkout.push
+
+    async def swapped(*args, **kwargs):     # a hand swaps both files while the push runs, after its commit check
+        for name in ("ticket-comment.md", "ticket-update.md"):
+            (rig.notes / name).unlink(); _symlinked(rig, name)
+        return await push(*args, **kwargs)
+
+    rig.checkout.push = swapped
+    run = await approve_a_stop_with_a_change(rig)
+    assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}")])
+    assert all(TOKEN not in m.text and UPDATE not in m.text for m in rig.notifier.sent)
+
+async def test_a_published_stops_writes_cut_by_a_restart_ask_for_the_comment_only(tmp_path):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+
+    async def cut(ticket_id, text):                       # the daemon stops while the tracker writes
+        raise asyncio.CancelledError()
+
+    rig.tracker.add_comment = cut
+    await approve_the_stop(rig)
+    run = rig.runner.next_run()
+    with pytest.raises(asyncio.CancelledError):
+        await rig.runner.run_job(run)
+    await rig.runner.start()
+    rig.store.claim(run.id, ("interrupted",), NOW, "queued")                # Approve
+    run = await rig.go()
+    text = rig.notifier.sent[-1].text
+    assert (run.state, rig.tracker.transitions) == ("pr_open", [])
+    assert ("Tracker: the writes were cut by a restart; check the ticket\n"
+            f"{STATUS_LEFT}\n{SUGGESTED}\n") in text
+    assert text.endswith('\nCheck the ticket and make the "PR opened" comment, with ticket-comment.md from the notes,'
+                         " only if it is missing; leave the status: the PR is not the whole ticket.")
+
+@pytest.mark.parametrize("gone", [
+    lambda rig: (rig.notes / "ticket-update.md").unlink(),
+    lambda rig: ((rig.notes / "ticket-update.md").unlink(), _symlinked(rig, "ticket-update.md")),
+], ids=["removed", "symlinked"])
+async def test_an_update_unreadable_when_the_message_is_built_is_said_so_and_no_move_is_claimed(tmp_path, gone):
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    writes_ticket_files(rig)
+    push = rig.checkout.push
+
+    async def then_gone(*args, **kwargs):   # a hand takes the update away while the push runs, after its commit check
+        gone(rig)
+        return await push(*args, **kwargs)
+
+    rig.checkout.push = then_gone
+    run = await approve_a_stop_with_a_change(rig)
+    text = rig.notifier.sent[-1].text
+    assert run.state == "pr_open" and tracker_writes(rig) == ([], [("ACME-1", f"PR opened: {PR_URL}\n\n{COMMENT}")])
+    assert "\nThe suggested ticket update could not be read.\n" in text and "move to review" not in text
+    assert "PR opened, ticket update left to you: " + PR_URL in text and TOKEN not in text
+
+async def test_a_published_stops_pr_message_is_no_live_message(tmp_path):
+    """The reviewer's first message for the PR replaces its live message: the ticket update left to you would go
+    with it."""
+    rig = ready(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"}, standalone=True, live=True)
+    writes_ticket_files(rig)
+    run = await approve_a_stop_with_a_change(rig)
+    assert run.state == "pr_open" and "PR opened, ticket update left to you" in rig.notifier.sent[-1].text
+    assert rig.live.row(CHAT_ID, "acme/app#5") is None

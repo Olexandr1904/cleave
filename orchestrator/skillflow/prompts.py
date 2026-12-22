@@ -4,6 +4,7 @@ do the work is the skill's own."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,10 @@ from orchestrator.skillflow.models import SkillRun
 from orchestrator.skillflow.planreview import REVIEW_FILE
 
 DESCRIPTION_FILE = "PR_DESCRIPTION.md"
+# A PR published from the skill's stop is not the whole ticket: its commit turn also writes, beside the PR
+# description, what the ticket is told and how the operator should update the ticket.
+TICKET_COMMENT_FILE = "ticket-comment.md"
+TICKET_UPDATE_FILE = "ticket-update.md"
 # Seen live: a session took the bare "Continue where you stopped." as consent and went past its stop before code.
 CONTINUE = ("Continue where you stopped.\nThis message is Cleave's, not the operator's: it answers nothing and approves "
             "nothing. A stop or question of the skill's for the operator still comes.")
@@ -129,19 +134,40 @@ def review_answer_prompt(review_text: str, notes_rel: str, files: tuple[str, ...
     ])
 
 
-def commit_prompt(description: Path) -> str:
-    """`description`: the absolute path of the PR description file."""
-    return ("Cleave will now publish this change. Commit it in the ticket's worktree by the repo's commit convention, "
+def commit_prompt(description: Path, ticket_files: tuple[Path, Path] | None = None) -> str:
+    """`description`: the absolute path of the PR description file. `ticket_files`: for a run published from the
+    skill's stop, the absolute paths of the ticket comment and ticket update files it also asks for."""
+    text = ("Cleave will now publish this change. Commit it in the ticket's worktree by the repo's commit convention, "
             "as the skill's part on committing says, with every file of the change included and nothing left "
             "modified or untracked. Do not push. Then write the PR description, as the skill describes it, to "
-            f"`{description}`. Answer with one line when done.")
+            f"`{description}`. ")
+    if ticket_files:
+        comment, update = ticket_files
+        text += ("The skill stopped before the ticket was done, so this PR is not the whole ticket. Also write, in "
+                 f"English: to `{comment}`, a few lines for the ticket on what this PR does and what it leaves open; "
+                 f"to `{update}`, how the operator should update the ticket (its summary, description, a split, its "
+                 "status). Cleave posts the first to the ticket with the PR link and sends the second to the "
+                 "operator; it does not move the ticket. Cleave cannot run this ticket again once its PR is open, so "
+                 "work that remains needs a ticket of its own: say so in the update. Put any text meant to be pasted "
+                 "into the ticket (a new summary, say) in inline code. ")
+    return text + "Answer with one line when done."
 
 
-def fix_prompt(failures: list[GateResult], description: Path) -> str:
-    """`description`: the absolute path of the PR description file."""
-    blocks = [f"{f.name}: `{f.command}` exited {f.exit_code}\n{_fenced(f.output_tail.rstrip())}" for f in failures]
+# Seen live: a lint gate failed on findings the base branch already had, in a file the change did not touch; the
+# session declined each round by the skill's scope rule, so no branch built on that base could pass. The fake-tests
+# check gets it too: it reads the files changed since the base, so an earlier base fix's files are among them.
+_BASE_FAILURE = ("A failure the base branch already has, in code your change does not touch, is fixed too: the "
+                 "operator allows that edit. Make it a separate commit on this branch, apart from the ticket's change "
+                 "(never amend one into the other), and name it in the PR description.")
+
+
+def fix_prompt(failures: list[GateResult], description: Path, redact: Callable[[str], str]) -> str:
+    """`description`: the absolute path of the PR description file. Each gate's output is masked by `redact`; its
+    command is not: the session runs it."""
+    blocks = [f"{f.name}: `{f.command}` exited {f.exit_code}\n{_fenced(redact(f.output_tail).rstrip())}"
+              for f in failures]
     return ("Cleave's gates failed on the committed change:\n\n" + "\n\n".join(blocks) + "\n\n"
-            f"{_fix_instruction(failures)} Update `{description}` if what it says changed. "
+            f"{_fix_instruction(failures)} {_BASE_FAILURE} Update `{description}` if what it says changed. "
             "Do not push. Answer with one line when done.")
 
 

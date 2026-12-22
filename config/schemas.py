@@ -453,8 +453,14 @@ class ProcessPartConfig:
     address_doc: str = ""
     address_doc_file: str = ""
     address_doc_path: str = field(default="", init=False)  # set by the loader: the file's absolute path
-    # A fix touching a path matching one of these is never pushed; the loader's per-forge default when omitted.
+    # A fix touching a path matching one of these is pushed only on "push anyway", and never linted; the loader's
+    # per-forge default when omitted.
     address_protected: list[str] = field(default_factory=lambda: [".github/**"])
+    # The paths (fnmatch, any case) a fix may touch and still be linted with the repo's lint gate; empty = a fix is
+    # never linted. The lint runs code from the fix on the host: list only source the lint reads, never a module it
+    # compiles and loads (a rule set, an included build, an annotation processor). Each starts with a directory name:
+    # a wildcard in the first path segment (*.kt, */src/*, **) is refused, as it can reach such a module.
+    lint_paths: list[str] = field(default_factory=list)
     # The document's section a review of a PR of sharded_min_files or more files follows in place of the steps
     # after prepare_section; "" = every PR takes those steps.
     sharded_section: str = ""

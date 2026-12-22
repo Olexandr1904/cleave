@@ -31,7 +31,7 @@ from config.schemas import POSTER_PLACEHOLDERS, REPLIES_PLACEHOLDERS
 from orchestrator.reviewer.board import FIX_KINDS
 from orchestrator.reviewer.clone import CloneError
 from orchestrator.reviewer.commands import placeholder_values
-from orchestrator.reviewer.fix import PATCH_NAME
+from orchestrator.reviewer.fix import PATCH_NAME, needs_anyway
 from orchestrator.reviewer.forge import ForgeError, ReviewCheck, same_login
 from orchestrator.reviewer.forge_words import GITHUB, GITLAB, forge_name, pr_ref
 from orchestrator.reviewer.grammar import ReplyCommand, check_command, retry_text
@@ -595,7 +595,7 @@ class Posting:
             # A reply that reports a fix names the job's head: the pushed commit, or the head the fix was already
             # on when the job changed no code. Cleave writes the SHA; the model's entry never carries one.
             unpushed = next((e["n"] for e in entries if e.get("fixed") is True), None) if run.fix and not push else None
-            if unpushed is not None and run.fix.get("protected"):
+            if unpushed is not None and needs_anyway(run.fix):
                 raise _Refused(tr('#{n} reports a fix that is not pushed: reply "push anyway" first. Nothing was done.',
                                   n=unpushed))
             if unpushed is not None:
@@ -792,8 +792,8 @@ class Posting:
                        then_post: bool = False) -> PostOutcome:
         """A fix job's patch (an address or a findings job's) committed on the PR head and pushed, under the posting
         lock; never raises but a cancellation, which leaves the Post `posting` for the restart's recover().
-        `anyway`: the operator's "push anyway", which pushes a fix with protected files too; `then_post`: a post of
-        the replies follows, so the answer names no "post replies" to send."""
+        `anyway`: the operator's "push anyway", which pushes a fix with protected files or a failed lint too;
+        `then_post`: a post of the replies follows, so the answer names no "post replies" to send."""
         async with self._lock:
             try:
                 return await self._push_fix(ctx, job, anyway, then_post)
@@ -811,9 +811,11 @@ class Posting:
         run = self._store.run(job.id)
         if job.kind not in FIX_KINDS or not run.fix:
             raise _Refused(tr("This job changed no code: nothing to push."))
-        if run.fix.get("protected") and not anyway:
-            raise _Refused(tr('The fix touches protected files ({paths}): Cleave pushes it only on "push anyway". '
-                              "Nothing was done.", paths=", ".join(run.fix["protected"])))
+        if needs_anyway(run.fix) and not anyway:
+            if run.fix.get("protected"):
+                raise _Refused(tr('The fix touches protected files ({paths}): Cleave pushes it only on '
+                                  '"push anyway". Nothing was done.', paths=", ".join(run.fix["protected"])))
+            raise _Refused(tr('The fix failed lint: Cleave pushes it only on "push anyway". Nothing was done.'))
         if (landed := self._store.push_of(job)) is not None:
             raise _Refused(tr("Already pushed as {sha}. Nothing was done.", sha=landed.sha[:9]))
         patch = Path(run.job_dir) / PATCH_NAME

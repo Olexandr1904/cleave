@@ -318,3 +318,10 @@ test('treeHtml: without a tree read, All and + New organization', () => {
   assert.ok(html.includes('+ New organization'));
   assert.ok(!html.includes('data-add-repo'));
 });
+
+test('ticketCounts: hidden tickets are not counted', () => {
+  const list = { project: 'initech', cards: [{ key: 'SHOP-1' }], hidden: [{ key: 'SHOP-2' }, { key: 'SHOP-3' }] };
+  const counts = T.ticketCounts(TREE, [], [list]);
+  assert.equal(counts.get('initech'), 1);
+  assert.equal(counts.get(''), 1);
+});

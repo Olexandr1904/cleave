@@ -236,3 +236,12 @@ export async function takeTickets(keys, scope = null) {
 export async function takeAssigned(project, key, repo) {
   return postReview('/api/runs/take-assigned', { project, key, repo });
 }
+
+// Hide / Unhide an Unsorted ticket: {state: done|refused, text}.
+export async function hideAssigned(project, key) {
+  return postReview('/api/runs/hide', { project, key });
+}
+
+export async function unhideAssigned(project, key) {
+  return postReview('/api/runs/unhide', { project, key });
+}
