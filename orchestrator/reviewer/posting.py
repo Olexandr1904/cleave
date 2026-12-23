@@ -469,7 +469,12 @@ class Posting:
         stopped = len(batches or ()) + 1
         unanswered = ([n for n in plan.batches[stopped - 1] if n in missing]
                       if result.unanswered and stopped <= plan.reviews else [])
-        stamp = self._end(post, "partial", landed=_landed(items, plan, landed), summary_posted=plan.summary,
+        # Every note went out and GitLab did not answer the approval that follows them: it may still land, so the post
+        # is unverified, as an approve alone is, and the next approve needs "anyway".
+        approval_unanswered = (cmd.event == "APPROVE" and result.unanswered and stopped > plan.reviews
+                               and not check.approved)
+        state = "unverified" if approval_unanswered else "partial"
+        stamp = self._end(post, state, landed=_landed(items, plan, landed), summary_posted=plan.summary,
                           comments=sum(n in plan.inline for n in landed), review_ids=list(check.ids),
                           urls=[url for _, url in landed_batches], error=why)
         self._mark_posted(post, stamp)
@@ -480,9 +485,11 @@ class Posting:
         approve_left = cmd.event == "APPROVE" and ctx.forge.name != GITHUB and not check.approved
         # A note the forge refused for what it is would be refused again: the retry leaves it out, and says so.
         refused = [n for n in missing if n in result.refused]
-        retry = _retry(cmd, missing, refused + unanswered, cmd.no_summary or plan.summary, approve_left)
-        return PostOutcome("partial", partial_line(number, head, landed_batches, plan.reviews, landed, missing, why,
-                                                   retry, unconfirmed, refused, unanswered))
+        retry = "" if approval_unanswered else _retry(cmd, missing, refused + unanswered,
+                                                      cmd.no_summary or plan.summary, approve_left)
+        return PostOutcome(state, partial_line(number, head, landed_batches, plan.reviews, landed, missing, why,
+                                               retry, unconfirmed, refused, unanswered,
+                                               pr.url if approval_unanswered else ""))
 
     async def _approve(self, ctx: RepoContext, job: Job, me: str, cmd: ReplyCommand) -> PostOutcome:
         """An APPROVE without a body: one POST through the forge reader, never retried, then the post-condition."""
@@ -512,11 +519,14 @@ class Posting:
             stamp = self._end(post, "posted", review_ids=[check.ids[0]], urls=[url])
             self._mark_posted(post, stamp)
             return PostOutcome("posted", approved_line(number, head, url), review_posted_brief("APPROVE", url))
-        if unknown is not None and not check.new:
+        if unknown is not None and ctx.forge.name != GITHUB:
+            # GitLab's check.new tells of notes, not approvals: one it does not show may still land.
+            why = f"{why}; {unknown} on the approval"
+        elif unknown is not None and not check.new:
             why = f"{forge_name()} said {unknown}, and shows no new review"
             self._end(post, "failed", error=why)
             return PostOutcome("failed", not_posted_line(number, why))
-        # GitHub accepted the approve, or shows something else new: it may have landed, so never "Not posted". No
+        # The forge accepted the approve, or shows something else new: it may have landed, so never "Not posted". No
         # review id is recorded, so the next post needs "anyway".
         self._end(post, "unverified", error=why)
         return PostOutcome("unverified", not_shown_line(number, why, pr.url))

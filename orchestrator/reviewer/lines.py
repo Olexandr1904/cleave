@@ -217,11 +217,13 @@ def left_out_line(number: int, why: str, url: str) -> str:
 
 def partial_line(number: int, head: str, landed_batches: Sequence[tuple[int, str]], total: int,
                  landed: Sequence[int], missing: Sequence[int], why: str, retry: str,
-                 unconfirmed: Sequence[int] = (), refused: Sequence[int] = (), unanswered: Sequence[int] = ()) -> str:
+                 unconfirmed: Sequence[int] = (), refused: Sequence[int] = (), unanswered: Sequence[int] = (),
+                 check_url: str = "") -> str:
     """`retry` is the reply that posts the rest, "" when nothing is left to post; `unconfirmed` the batches the
     tool reports posted that GitHub does not show; `refused` the numbers whose note GitLab refused for what it is,
-    and `unanswered` those whose note GitLab did not answer (it may still land), which `retry` leaves out. On
-    GitLab a batch is a note."""
+    and `unanswered` those whose note GitLab did not answer (it may still land), which `retry` leaves out;
+    `check_url` the PR's, set when GitLab did not answer the approval, which may still land. On GitLab a batch is a
+    note."""
     batches = ", ".join(str(i) for i, _ in landed_batches)
     urls = " ".join(url for _, url in landed_batches)
     none = tr("none")
@@ -246,6 +248,8 @@ def partial_line(number: int, head: str, landed_batches: Sequence[tuple[int, str
         if unconfirmed:
             text += " " + tr("The tool also reports batch {batches} posted, which {forge} does not show: check the"
                              " PR on {forge}.", batches=others, forge=forge_name())
+    if check_url:
+        text += "\n" + tr("Check the PR on {forge} before posting again: {url}", forge=forge_name(), url=check_url)
     return text + ("\n" + tr('Reply "{retry}" to post the rest.', retry=retry) if retry else "")
 
 
