@@ -52,7 +52,8 @@ in (`orchestrator/reviewer/readiness_gitlab.py`, `poster_gitlab.py`,
 over the GitLab reader `forge_gitlab.py`); a repo's own status and
 posting tools (the `command` kinds) stay GitHub's. Only GitLab REST v4
 endpoints that exist in GitLab 15.x are used, and a write is one
-request, never retried. Set it by hand in the repo's YAML (the wizard
+request, never retried. Set it in the repo's Settings tab on the dashboard
+([Repo settings](../dashboard.md#repo-settings)) or by hand in the repo's YAML (the wizard
 does not):
 
 ```yaml

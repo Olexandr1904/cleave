@@ -1253,6 +1253,7 @@ def _load_repo_config(repo_path: Path, project_config: ProjectConfig, global_def
     if repo_cfg.jira_repo_label and not repo_cfg.tracker_label:
         repo_cfg.tracker_label = repo_cfg.jira_repo_label
 
+    repo_cfg.source_file = str(repo_path.absolute())
     return repo_cfg
 
 
