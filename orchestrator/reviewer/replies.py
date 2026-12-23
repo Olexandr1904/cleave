@@ -214,7 +214,8 @@ class ReviewerReplies:
 
     async def _ask_push_anyway(self, job: Job, chat_id: str, to: _To) -> None:
         """The echo of "push anyway" (then a post of every drafted reply, on a threads message with replies), with
-        Yes / No: Yes runs it as the stored command (_confirmed)."""
+        Yes / No: Yes runs it as the stored command (_confirmed). It names the fix's protected files, else its failed
+        lint."""
         run = self._store.run(job.id)
         then_post = job.kind == "address" and bool(run.replies)
         checked = self.actions.check(job, ReplyCommand("push_post" if then_post else "push", anyway=True))
@@ -222,11 +223,15 @@ class ReviewerReplies:
             await self._answer(to, checked)
             return
         paths = ", ".join((run.fix or {}).get("protected", []))
-        if then_post:
+        if paths and then_post:
             text = tr("Push the fix with protected files ({paths}) to {ref}, then post every drafted reply?",
                       paths=paths, ref=pr_ref(job.number))
-        else:
+        elif paths:
             text = tr("Push the fix with protected files ({paths}) to {ref}?", paths=paths, ref=pr_ref(job.number))
+        elif then_post:  # held for its failed lint alone
+            text = tr("Push the fix that failed lint to {ref}, then post every drafted reply?", ref=pr_ref(job.number))
+        else:
+            text = tr("Push the fix that failed lint to {ref}?", ref=pr_ref(job.number))
         conf = self._store.add_confirmation(job.id, chat_id, checked.to_dict(), self._now().isoformat())
         await self._answer(to, text, [Button(tr("Yes"), f"rv_ok:{conf.id}"), Button(tr("No"), f"rv_no:{conf.id}")])
 

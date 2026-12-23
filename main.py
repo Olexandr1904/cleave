@@ -191,6 +191,7 @@ def _reviewer_contexts(
     from orchestrator.reviewer.poster_gitlab import GitLabPoster
     from orchestrator.reviewer.readiness import CommandReadiness
     from orchestrator.reviewer.readiness_gitlab import GitLabReadiness
+    from orchestrator.skillflow.gates import gate_commands
 
     clones_dir = reviewer_db_path(global_config.reviewer).parent / "repos"
     contexts: list[RepoContext] = []
@@ -238,6 +239,8 @@ def _reviewer_contexts(
                 allowed_links=_allowed_links(repo_cfg, project.config),
                 commit_author=(repo_cfg.git.commit_author_name, repo_cfg.git.commit_author_email),
                 cleave_attribution=repo_cfg.git.cleave_attribution,
+                lint_command=gate_commands(repo_cfg).get("lint", ""),
+                build_env=tuple(repo_cfg.skill_flow.build_env),
             ))
     return contexts
 
@@ -1065,7 +1068,7 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir=reviewer_data / "work", max_parallel=global_config.reviewer.max_parallel_jobs,
                 min_free_bytes=global_config.workspaces.min_free_disk_gb * 1024**3,
             ),
-            event_bus=event_bus, language_of=_language_of,
+            event_bus=event_bus, language_of=_language_of, build_slot=slot,
         )
         # Edit and draft sessions read the review job's copy only; nothing is posted.
         review_edits = SmallJobRunner(
@@ -1174,22 +1177,34 @@ def main(argv: list[str] | None = None) -> int:
         )
         # The runs /status counts: every one not ended, a run with a PR among them.
         open_runs = partial(skill_store.in_states, tuple(s for s in RUN_STATES if s not in ENDED_STATES))
+        # The dashboard's board of the runs, and its take of tickets by key: built here, not with
+        # Telegram's command handler, so a daemon whose notifier is not Telegram's has them too.
+        board_take = _board_take(
+            skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
+            runs=skill_store,
+        )
+        # Back to Unsorted and Move write to the trackers and take through the board's take: only where that exists.
+        skill_moves = None
+        if board_take is not None:
+            from orchestrator.skillflow.moves import TicketMoves
+
+            skill_moves = TicketMoves(
+                projects, serving.tracker_for, skill_store, board_take, served=served_scopes,
+                is_running=_tickets_running(switches),
+            )
         # The rules of a run's actions, one for Telegram's replies and the dashboard's board.
         skill_actions = SkillActions(
             skill_store, skill_chat, skill_runner.wake, language_of=_scope_language,
+            moves=skill_moves,
         )
+        # What a run's message's buttons offer: the runner is built before the actions.
+        skill_runner.set_actions(skill_actions)
         skill_replies = SkillReplies(
             skill_store, skill_chat, skill_runner.wake, actions=skill_actions,
             # An answer about no known run is in the chat's language.
             language_of=lambda scope, chat_id: (
                 _scope_language(scope) if scope else chat_language(global_config, projects, chat_id)
             ),
-        )
-        # The dashboard's board of the runs, and its take of tickets by key: built here, not with
-        # Telegram's command handler, so a daemon whose notifier is not Telegram's has them too.
-        board_take = _board_take(
-            skill_intake, switches, projects=projects, trackers=trackers, skill_repos=skill_repos,
-            runs=skill_store,
         )
         # The To do column (the operator's assigned tickets Cleave does not take): read by its poll
         # (built with the label scan, below), taken through the board's take, so only where that take exists.
@@ -1418,6 +1433,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_actions=skill_actions,
                 run_take=board_take,
                 run_take_assigned=assigned_take,
+                run_assigned=assigned_store,
                 open_runs=open_runs,
                 allowed_networks=global_config.dashboard.allowed_networks,
                 allowed_hosts=global_config.dashboard.allowed_hosts,

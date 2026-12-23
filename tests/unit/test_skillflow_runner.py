@@ -17,15 +17,19 @@ from integrations.llm.llm_interface import LLMResponse
 from orchestrator.skillflow import publish as publish_module
 from orchestrator.skillflow import runner as runner_module
 from orchestrator.skillflow.build_slot import SLOTTED_BASH_TIMEOUTS, hook_command
+from orchestrator.skillflow.actions import SkillActions
 from orchestrator.skillflow.checkout import CheckoutError
-from orchestrator.skillflow.messages import parked_buttons
+from orchestrator.skillflow.messages import repo_tag, run_buttons
 from orchestrator.skillflow.prompts import CONTINUE, CUT_PREFIX
 from orchestrator.skillflow.replies import SkillReplies
 from orchestrator.skillflow.runner import LOGIN_BACKOFF
+from tests.unit.test_skillflow_actions import FakeMoves
 from tests.unit.skillflow_rig import CHAT_ID, NOW, PR_URL, T0, TOKEN, Rig
 
 IN_TWO_HOURS = T0 + timedelta(hours=2)
+PARKED = ("approve", "drop")     # what a parked run with no moves offers
 RESULT = "ACME-1 | no app fix | needs user: no"
+TOO_LARGE = "ACME-1 | stopped: too-large | tested: partial | review: - | needs user: yes\nThe approved part is ready."
 TIMEOUT = RuntimeError("Claude Code CLI timed out after 14400s")
 LOGIN = CLIError("x", result_error="Not logged in · Please run /login")
 
@@ -88,6 +92,68 @@ async def test_the_skills_stop_parks_the_run(tmp_path):
     run = await rig.go()
     assert (run.state, run.outcome, run.needs_user) == ("stopped", "stopped: low-confidence", True)
     assert "— stopped, waiting for you: low-confidence" in rig.notifier.sent[-1].text and rig.notifier.sent[-1].buttons
+
+async def test_a_skills_stop_with_a_change_waits_in_the_commit_step(tmp_path):
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    rig.checkout.changed = True
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason, run.outcome) == (
+        "stopped", "commit", "the skill stopped with a change in the worktree: too-large", "stopped: too-large")
+    assert len(rig.llm.calls) == 1 and "Approve publishes the change as it is" in rig.notifier.sent[-1].text
+
+async def test_approve_publishes_a_skills_stop_with_a_change(tmp_path):
+    rig = Rig(tmp_path, texts=[TOO_LARGE, "Committed."], gates={"test": "true"})
+    rig.checkout.changed, rig.checkout.states = True, [("ACME-1-fix", "")]; rig.write_description("d")
+    # The commit turn of a published stop also writes these beside the description.
+    rig.llm.after_call[1] = lambda: ((rig.notes / "ticket-comment.md").write_text("c"),
+                                     (rig.notes / "ticket-update.md").write_text("u"))
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    run = await rig.go()
+    await replies.handle_callback("sk_ok", run.id, run.chat_id, rig.notifier.sent[-1].message_id)
+    run = await rig.go()
+    assert rig.llm.calls[1]["prompt"].startswith("Cleave will now publish this change.") and run.state == "pr_open"
+
+async def test_a_reply_to_a_skills_stop_with_a_change_goes_to_the_session(tmp_path):
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    rig.checkout.changed = True
+    replies = SkillReplies(rig.store, rig.chat, rig.runner.wake, now=rig.clock.now)
+    run = await rig.go()
+    await replies.handle_reply(run.chat_id, rig.notifier.sent[-1].message_id, "keep going")
+    run = rig.store.run(run.id)
+    assert (run.state, run.phase, run.pending) == ("queued", "work", "keep going")
+
+@pytest.mark.parametrize("unchanged", [
+    lambda r: setattr(r.checkout, "change_error", CheckoutError("boom")),
+    lambda r: setattr(r.checkout, "change_error", PermissionError("denied")),
+    lambda r: setattr(r.checkout, "changed", False),
+], ids=["not-read", "no-access", "no-change"])
+async def test_a_skills_stop_whose_worktree_is_not_read_stops_as_before(tmp_path, unchanged):
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    unchanged(rig)
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "work", "")
+
+@pytest.mark.parametrize("lose_base", [
+    lambda r, mp: mp.setattr(runner_module, "refusal", lambda name: f"{name!r} is not a plain branch name"),
+    lambda r, mp: r.checkout.forge_branches.discard("stage"),
+], ids=["refused", "gone"])
+async def test_a_skills_stop_whose_base_is_lost_during_the_turn_stops_as_before(tmp_path, monkeypatch, lose_base):
+    # A change that cannot be read against its base counts as none: the skill's stop still reaches the operator.
+    rig = Rig(tmp_path, texts=[TOO_LARGE])
+    rig.checkout.changed = True
+    [run] = rig.store.in_states(("queued",))
+    rig.store.claim(run.id, ("queued",), NOW, "queued", facts={**run.facts, "base_branch": "stage"})
+    rig.checkout.forge_branches.add("stage")
+    rig.llm.after_call[0] = lambda: lose_base(rig, monkeypatch)
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "work", "")
+
+async def test_a_bare_skills_stop_with_a_change_names_no_condition(tmp_path):
+    rig = Rig(tmp_path, texts=["ACME-1 | stopped | tested: none | review: - | needs user: yes"])
+    rig.checkout.changed = True
+    run = await rig.go()
+    assert (run.state, run.phase, run.reason) == ("stopped", "commit",
+                                                  "the skill stopped with a change in the worktree")
 
 @pytest.mark.parametrize("break_it, reason", [
     (lambda r: setattr(r.checkout, "prepare_error", CheckoutError("the skill checkout has local changes: x")), "local changes"),
@@ -242,7 +308,7 @@ async def test_only_a_parked_message_carries_the_buttons(tmp_path, monkeypatch, 
     if setup:
         setup(rig, monkeypatch)
     run = await rig.go()
-    assert rig.notifier.sent[-1].buttons == (parked_buttons(run.id) if buttons else None)
+    assert rig.notifier.sent[-1].buttons == (run_buttons(run, PARKED, []) if buttons else None)
 
 async def test_a_result_note_goes_out_once_and_the_run_goes_on_to_publish(tmp_path, monkeypatch):
     rig = Rig(tmp_path, texts=["ACME-1 | fixed | needs user: yes\nCheck the copy on the login screen."])
@@ -348,7 +414,7 @@ async def test_a_worktree_that_cannot_be_read_stops_the_run_and_approve_tries_ag
     run = await rig.go()
     assert (run.state, run.reason) == ("stopped", "worktree state not read: git status failed: fatal: not a git "
                                                   "repository")
-    assert rig.notifier.sent[-1].buttons == parked_buttons(run.id)
+    assert rig.notifier.sent[-1].buttons == run_buttons(run, PARKED, [])
     rig.checkout.change_error = None
     rig.store.claim(run.id, ("stopped",), NOW, "queued", approved=True)
     run = await rig.go()
@@ -861,7 +927,7 @@ async def test_a_waiting_runs_message_is_adopted_with_its_buttons(tmp_path):
     row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
     assert (row.owner, row.message_ids) == (f"run:{run.id}", [sent.message_id])
     assert row.parts == [sent.text]
-    assert row.buttons == parked_buttons(run.id)
+    assert row.buttons == run_buttons(run, PARKED, [])
 
 async def test_the_result_note_is_not_adopted_and_the_pr_message_is(tmp_path):
     result = "ACME-1 | fixed | needs user: yes\nCheck the copy on the login screen."
@@ -911,7 +977,7 @@ async def test_a_message_in_three_parts_is_adopted_once_after_the_third(tmp_path
     assert adopted == [[500, 501, 502]]
     row = rig.live.row(CHAT_ID, "acme/app:ACME-1")
     assert row.message_ids == [500, 501, 502] and row.parts == [m.text for m in rig.notifier.sent]
-    assert row.buttons == parked_buttons(run.id)
+    assert row.buttons == run_buttons(run, PARKED, [])
 
 async def test_a_deferred_line_leaves_the_approved_question_live_with_its_drop(tmp_path):
     limit = QuotaExhaustedError("limit", retry_at=None)
@@ -1467,3 +1533,54 @@ async def test_with_the_switch_on_the_host_identity_is_never_read(tmp_path, monk
     assert run.state == "no_change" and (env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_EMAIL"]) == (
         "Cleave Bot", "cleave@pipeline.local")
     assert not {"attribution", "includeCoAuthoredBy"} & _settings(rig.llm.calls[0]).keys()
+
+# --- Back to Unsorted and Move ---
+
+def _with_moves(rig):
+    """The rig's runner with the actions main sets on it, over moves that offer the repo parent."""
+    rig.runner.set_actions(SkillActions(rig.store, rig.chat, rig.runner.wake, moves=FakeMoves()))
+
+async def test_no_change_message_has_buttons(tmp_path, monkeypatch):
+    rig = Rig(tmp_path, texts=[RESULT])
+    _with_moves(rig)
+    queued = []
+    real = rig.runner._flush
+
+    async def flush(run):        # the park's entry as it is saved, before it goes out
+        queued.extend(entry["buttons"] for entry in rig.store.run(run.id).outbox)
+        await real(run)
+
+    monkeypatch.setattr(rig.runner, "_flush", flush)
+    run = await rig.go()
+    sent = rig.notifier.sent[-1]
+    assert run.state == "no_change" and queued == [True]
+    assert [(b.label, b.action) for b in sent.buttons] == [("Back to Unsorted", f"sk_un:{run.id}"),
+                                                           ("Move → parent", f"sk_mv:{run.id}:{repo_tag('parent')}")]
+    assert run.ask_message_ids == [sent.message_id]
+    assert sent.text.endswith("Back to Unsorted returns the ticket, Move sends it to another repo.")
+
+async def test_a_stop_offers_approve_drop_unsort_and_move(tmp_path):
+    rig = Rig(tmp_path, texts=["ACME-1 | stopped: low-confidence | needs user: no"])
+    _with_moves(rig)
+    await rig.go()
+    assert [b.label for b in rig.notifier.sent[-1].buttons] == ["Approve", "Drop", "Back to Unsorted",
+                                                                "Move → parent"]
+
+async def test_without_actions_no_change_has_no_buttons(tmp_path):
+    rig = Rig(tmp_path, texts=[RESULT])
+    run = await rig.go()
+    assert run.state == "no_change" and rig.notifier.sent[-1].buttons is None and run.ask_message_ids == []
+
+@pytest.mark.parametrize("texts, buttons", [
+    (["ACME-1 | stopped: low-confidence | needs user: no"], ["Approve", "Drop"]),
+    ([RESULT], None),
+], ids=["stopped", "no_change"])
+async def test_actions_without_moves_offer_what_they_did_before(tmp_path, texts, buttons):
+    """main's wiring until the moves are set: a layer without TicketMoves."""
+    rig = Rig(tmp_path, texts=texts)
+    rig.runner.set_actions(SkillActions(rig.store, rig.chat, rig.runner.wake, moves=None))
+    run = await rig.go()
+    sent = rig.notifier.sent[-1]
+    assert (None if sent.buttons is None else [b.label for b in sent.buttons]) == buttons
+    if buttons is None:
+        assert run.ask_message_ids == [] and sent.text.endswith("A reply resumes the session with what you add.")

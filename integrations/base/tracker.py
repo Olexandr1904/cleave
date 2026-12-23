@@ -93,3 +93,7 @@ class TrackerInterface(ABC):
     async def add_labels(self, ticket_id: str, labels: list[str]) -> None:
         """Add the labels to the ticket, keeping its others. Raises on failure."""
         raise NotImplementedError
+
+    async def remove_labels(self, ticket_id: str, labels: list[str]) -> None:
+        """Remove the labels from the ticket, keeping its others. Raises on failure."""
+        raise NotImplementedError

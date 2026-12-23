@@ -1,7 +1,8 @@
 # tests/unit/test_skillflow_status.py
 from __future__ import annotations
 import pytest
-from orchestrator.skillflow.status import TurnEnd, parse_status_line, read_turn_end, split_status_line
+from orchestrator.skillflow.status import (TurnEnd, is_stop_outcome, parse_status_line, read_turn_end,
+                                           split_status_line)
 
 FIXED = "ACME-1 | fixed | tested: partial | review: xhigh/xhigh/high, 2 findings | needs user: no"
 
@@ -107,3 +108,11 @@ def test_the_text_splits_after_its_status_line(text, head):
                                   f"Summary first.\n{FIXED}"])
 def test_a_text_without_its_status_line_is_not_split(text):
     assert split_status_line(text, "ACME-1") == ("", text)
+
+# --- a published skill stop: an outcome is a stop by the turn end's own test ---
+
+@pytest.mark.parametrize("outcome, stop", [("stopped: too-large", True), ("**stopped:** x", True), ("fixed", False),
+                                           ("unstopped", False)])
+def test_an_outcome_is_a_stop_as_the_turn_end_calls_it(outcome, stop):
+    assert is_stop_outcome(outcome) is stop
+    assert (read_turn_end(f"ACME-1 | {outcome} | needs user: yes", "ACME-1").kind == "stop") is stop

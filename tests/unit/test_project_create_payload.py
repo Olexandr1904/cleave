@@ -593,7 +593,7 @@ def test_a_second_org_on_the_same_jira_project_gets_a_note(tmp_path):
     p["tracker"]["jira"]["url"] = "https://Initech.atlassian.net/"
     p["tracker"]["jira"]["project_key"] = "shop"
     assert check_against_config(p, tmp_path, global_chat_id="1") == {"tracker.jira.project_key": (
-        "Organization initech also reads shop: your assigned tickets will be listed in both To do columns.")}
+        "Organization initech also reads shop: your assigned tickets will be listed in both Unsorted columns.")}
     p["tracker"]["jira"]["project_key"] = "POS"
     assert check_against_config(p, tmp_path, global_chat_id="1") == {}
 
@@ -608,7 +608,7 @@ def test_the_note_reads_an_organization_as_the_loader_does(tmp_path, layout):
     p = new_project()
     p["tracker"]["jira"].update(url="https://initech.atlassian.net", project_key="SHOP")
     assert check_against_config(p, tmp_path, global_chat_id="1") == {"tracker.jira.project_key": (
-        "Organization initech also reads SHOP: your assigned tickets will be listed in both To do columns.")}
+        "Organization initech also reads SHOP: your assigned tickets will be listed in both Unsorted columns.")}
 
 
 # --- variables ----------------------------------------------------------------------------------------------

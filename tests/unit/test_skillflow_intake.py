@@ -89,12 +89,12 @@ def standalone_rig(tmp_path):
                            default_model=lambda: "claude-haiku-5-5", project_repos=lambda project_id: r.repos.get(project_id, []),
                            co_readers=lambda project_id: r.co_readers.get(project_id, []))
 
-    async def take(*, explicit, repo_id="app", **ticket_fields):
+    async def take(*, explicit, repo_id="app", held_ok=False, **ticket_fields):
         """A take of ACME-1, routed to `repo_id` of project acme."""
         ticket = TicketData(id="ACME-1", url="https://acme.example/browse/ACME-1", summary="Login crashes",
                             description="", assignee="Ann", status="To Do", **ticket_fields)
         r.tracker.tickets[ticket.id] = ticket
-        return await r.intake.take(ticket, "acme", repo_id, repo_cfg, r.tracker, explicit=explicit)
+        return await r.intake.take(ticket, "acme", repo_id, repo_cfg, r.tracker, explicit=explicit, held_ok=held_ok)
 
     def add_run(state, scope="acme/app", now=NOW):
         run = r.store.add_run(scope, "ACME-1", now, skill="fix-this")
@@ -108,6 +108,46 @@ def standalone_rig(tmp_path):
 
 def runs_of(rig):
     return rig.store.runs_for_ticket("acme/app", "ACME-1")
+
+
+# --- a ticket held while Back to Unsorted or Move writes to it ---
+
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_a_held_ticket_is_not_taken(standalone_rig, explicit):
+    """Its run is dropped already, and the unsort's writes would undo the new take's."""
+    rig = standalone_rig
+    with rig.intake.hold("acme", "ACME-1"):
+        assert await rig.take(explicit=explicit) == Taken(None, "being moved back or to another repo")
+    assert runs_of(rig) == [] and rig.tracker.calls == []
+    assert (await rig.take(explicit=True)).run is not None    # released
+
+
+async def test_moves_own_take_passes_the_hold(standalone_rig):
+    rig = standalone_rig
+    with rig.intake.hold("acme", "ACME-1"):
+        assert (await rig.take(explicit=True, held_ok=True)).run is not None
+
+
+async def test_a_hold_in_an_organization_on_the_same_jira_project_refuses_the_take(standalone_rig):
+    """beta's unsort or move writes to the ticket acme would take."""
+    rig = standalone_rig
+    _beta_reads_it_too(rig)
+    with rig.intake.hold("beta", "ACME-1"):
+        assert await rig.take(explicit=True) == Taken(None, "being moved back or to another repo")
+        assert (await rig.take(explicit=True, held_ok=True)).run is not None
+
+
+async def test_a_hold_is_of_its_project_and_key(standalone_rig):
+    rig = standalone_rig
+    with rig.intake.hold("beta", "ACME-1"), rig.intake.hold("acme", "ACME-2"):
+        assert (await rig.take(explicit=True)).run is not None
+
+
+async def test_a_hold_is_released_when_its_block_raises(standalone_rig):
+    rig = standalone_rig
+    with pytest.raises(RuntimeError), rig.intake.hold("acme", "ACME-1"):
+        raise RuntimeError("cut")
+    assert (await rig.take(explicit=True)).run is not None
 
 
 # --- two organizations on one Jira project: one run between them ---
@@ -169,6 +209,31 @@ async def test_a_take_stores_a_standalone_run_with_the_tickets_files(standalone_
     assert (files / "ticket.md").exists() and (files / "parent.md").exists()
     assert [path.name for path in rig.runs_dir.iterdir()] == [run.id]  # no staging directory left
     assert rig.woken == 1
+
+async def test_carried_facts_and_the_handoff_are_in_place_when_the_run_is_stored(standalone_rig):
+    """Move's take: the old run's status and the handoff are there before the run is, so the runner never starts a run
+    without them, and nothing writes to the run after its take."""
+    rig = standalone_rig
+    seen = []
+    add_run = rig.store.add_run
+
+    def stored(scope, ticket_id, now, **data):
+        staging = [path for path in rig.runs_dir.iterdir() if path.name.startswith(".intake-")]
+        seen.append((data["facts"], [(path / "ticket" / "handoff.md").read_text() for path in staging]))
+        return add_run(scope, ticket_id, now, **data)
+    rig.store.add_run = stored
+    ticket = TicketData(id="ACME-1", url="https://acme.example/browse/ACME-1", summary="Login crashes",
+                        description="", assignee="Ann", status="In Progress")
+    rig.tracker.tickets[ticket.id] = ticket
+    taken = await rig.intake.take(ticket, "acme", "app", rig.repo_cfg, rig.tracker, explicit=True,
+                                  carry={"status": "Open"}, handoff="# Handoff from web\n")
+    assert seen == [({"assignee": "Ann", "status": "Open"}, ["# Handoff from web\n"])]
+    assert (rig.runs_dir / taken.run.id / "ticket" / "handoff.md").read_text() == "# Handoff from web\n"
+    assert taken.run.facts["status"] == "Open"
+
+async def test_a_take_without_a_handoff_writes_none(standalone_rig):
+    taken = await standalone_rig.take(explicit=True)
+    assert not (standalone_rig.runs_dir / taken.run.id / "ticket" / "handoff.md").exists()
 
 @pytest.mark.parametrize("provider, status", [("jira", "In Development"), ("trello", "in_progress")])
 async def test_the_ticket_moves_to_in_progress_only_after_the_run_is_stored(standalone_rig, provider, status):

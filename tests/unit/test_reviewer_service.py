@@ -1445,7 +1445,8 @@ async def test_overview_carries_the_newest_address_job_whatever_job_is_newer(tmp
     [repo] = rig.service.overview()
     assert repo["jobs"][1].kind == "review"
     assert repo["fixes"][1] == {"id": fix.id, "kind": "address", "state": "done", "head": A[:9], "started_at": now,
-                                "fix": True, "pushed": False, "posting": False, "protected": False}
+                                "fix": True, "pushed": False, "posting": False, "protected": False,
+                                "needs_anyway": False, "lint": None}
     post(rig, "p1", fix, "posted", kind="push")
     post(rig, "p2", fix, "posting", kind="replies")
     assert {k: rig.service.overview()[0]["fixes"][1][k] for k in ("pushed", "posting")} == {
@@ -1461,6 +1462,24 @@ async def test_overview_says_whether_the_newest_fix_touches_protected_files(tmp_
     rig.store.set_job_state(fix.id, "done", "", now)
     rig.store.save_run(JobRun(fix.id, started_at=now, fix={"files": [], "protected": ["build.gradle"], "bytes": 9}))
     assert rig.service.overview()[0]["fixes"][1]["protected"] is True
+    assert rig.service.overview()[0]["fixes"][1]["needs_anyway"] is True
+
+
+@pytest.mark.parametrize("lint, needs_anyway", [
+    ({"result": "failed", "reason": "the lint found problems", "lines": ["a.kt:1:1: too long"]}, True),
+    ({"result": "not run", "reason": "the lint timed out", "lines": []}, False),
+    ({"result": "passed"}, False),
+], ids=["failed", "not-run", "passed"])
+async def test_overview_carries_the_newest_fixs_lint(tmp_path, lint, needs_anyway):
+    c = address_ctx(tmp_path, ADDR_CFG)
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    now = T0.isoformat()
+    fix = rig.store.add_job("acme/app", 1, "address", A, f"{A}:T1,T2", now)
+    rig.store.set_job_state(fix.id, "done", "", now)
+    rig.store.save_run(JobRun(fix.id, started_at=now, fix={"files": [], "protected": [], "bytes": 9, "lint": lint}))
+    info = rig.service.overview()[0]["fixes"][1]
+    assert (info["protected"], info["needs_anyway"], info["lint"]) == (False, needs_anyway, lint)
 
 
 async def test_address_now_refuses_while_a_post_of_its_fix_is_under_way(tmp_path):
@@ -2138,6 +2157,44 @@ async def test_gitlab_rerun_ci_that_started_nothing_may_be_pressed_again(tmp_pat
     forge.fail = None
     assert (await rig.service.pr_move("acme/app", 1, "rerun_ci", head=A[:9]))[0] == "done"
     assert forge.calls == [("rerun_ci", 1, A)] * 2
+
+
+class HeldGitLabMovesForge(GitLabMovesForge):
+    """Once `held` is armed, the second merge state a poll reads waits for `held` (`reading` set meanwhile)."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.held, self.reading, self.polled = None, asyncio.Event(), []
+    async def merge_state(self, n):
+        if self.held is not None:
+            self.polled.append(n)
+            if len(self.polled) == 2:
+                self.reading.set()
+                await self.held.wait()
+        return await super().merge_state(n)
+
+
+async def test_gitlab_poll_that_read_an_mr_before_its_rerun_ci_does_not_offer_it_again(tmp_path):
+    # A poll reads MR A's pipeline (failed: Re-run CI applies), then waits on MR B's; Re-run CI of A starts its
+    # pipeline meanwhile. The poll's read of A predates it: the board must not offer Re-run CI of A again.
+    forge = HeldGitLabMovesForge({1: det(1, author="octo", requested=()), 2: det(2, author="octo", requested=())},
+                                 state=PIPELINE_FAILED)
+    turns = [Turn("octo", "fix_checks")]
+    c = ctx(tmp_path, FakeReadiness(snap(spr(1, turns, author="octo"), spr(2, turns, author="octo"))), forge)
+    rig = Rig(tmp_path, c)
+    await rig.service.poll(c)
+    assert {n: row.no_checks for n, row in rig.store.board("acme/app").items()} == {1: True, 2: True}
+    forge.held = asyncio.Event()
+    poll = asyncio.ensure_future(rig.service.poll(c))
+    await asyncio.wait_for(forge.reading.wait(), 5)
+    first, second = forge.polled
+    assert await rig.service.pr_move("acme/app", first, "rerun_ci", head=A[:9]) == (
+        "done", "Retried the failed jobs of pipeline 31.")
+    forge.held.set()
+    await asyncio.wait_for(poll, 5)
+    assert {n: row.no_checks for n, row in rig.store.board("acme/app").items()} == {first: False, second: True}
+    assert await rig.service.pr_move("acme/app", first, "rerun_ci", head=A[:9]) == (
+        "refused", f"The board no longer shows this move for !{first}: refresh it.")
+    assert forge.calls == [("rerun_ci", first, A)]
 
 
 async def test_gitlab_move_refused_when_token_failing(tmp_path):

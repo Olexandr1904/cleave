@@ -56,6 +56,9 @@ MIGRATIONS: list[str] = [
     "updated_at TEXT NOT NULL)",
     # The comparison of the staged and the skill flow is gone with the staged flow.
     "DROP INDEX IF EXISTS comparisons_ticket; DROP INDEX IF EXISTS comparisons_run; DROP TABLE IF EXISTS comparisons",
+    # A To do ticket the operator hid from the Unsorted list: the poll skips it until it is shown again.
+    "CREATE TABLE hidden_tickets (project TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, "
+    "hidden_at TEXT NOT NULL, PRIMARY KEY (project, key))",
 ]
 
 

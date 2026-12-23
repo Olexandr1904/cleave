@@ -31,6 +31,11 @@ _COULD_NOT_RUN = re.compile(
     re.MULTILINE,
 )
 
+# A place in the code, as linters and compilers print it: path/File.ext:line or :line:column.
+_FINDING = re.compile(r"\S+\.\w+:\d+(?::\d+)?")
+# A Java or Kotlin stack frame names a place too, in the code of a tool that crashed: `at acme.Rule.visit(A.kt:12)`.
+_STACK_FRAME = re.compile(r"^\s*at\s")
+
 
 @dataclass
 class GateResult:
@@ -56,7 +61,9 @@ class GateResult:
             return ""
         if self.exit_code in _DID_NOT_RUN:
             return _DID_NOT_RUN[self.exit_code]
-        match = _COULD_NOT_RUN.search(self.output_tail)
+        # A line that names a place in the code is about the code, even one in `OutOfMemoryErrorHandler.kt`.
+        tool_lines = "\n".join(line for line in self.output_tail.splitlines() if not _FINDING.search(line))
+        match = _COULD_NOT_RUN.search(tool_lines)
         return match.group(0).strip()[:300] if match else ""
 
 
@@ -112,6 +119,20 @@ def run_gates(
             hard_gate=hard_gate, output_tail=output[-_OUTPUT_TAIL_CHARS:],
         ))
     return results
+
+
+def gate_findings(output: str, *, strip_prefix: str = "", limit: int = 20, width: int = 300) -> list[str]:
+    """The first `limit` lines of a gate's output that name a file and line, stack frames left out, stripped,
+    `strip_prefix` taken out wherever a line holds it, each cut to `width` characters with "…" after a cut."""
+    found = []
+    for line in output.splitlines():
+        if not _FINDING.search(line) or _STACK_FRAME.match(line):
+            continue
+        line = (line.replace(strip_prefix, "") if strip_prefix else line).strip()
+        found.append(line if len(line) <= width else line[:width] + "…")
+        if len(found) == limit:
+            break
+    return found
 
 
 def failing_hard_gates(results: list[GateResult]) -> list[GateResult]:

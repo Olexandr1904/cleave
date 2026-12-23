@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from config.schemas import ReviewerConfig
 from orchestrator.reviewer.board import ADDRESS_ACTIONS, FIX_KINDS, build_board
 from orchestrator.reviewer.clone import CloneError
-from orchestrator.reviewer.fix import PATCH_NAME
+from orchestrator.reviewer.fix import PATCH_NAME, needs_anyway
 from orchestrator.reviewer.forge import ForgeError, ForgeReader, ReviewersAsked, ReviewersRemoved
 from orchestrator.reviewer.forge_words import GITHUB, GITLAB, forge_name, forge_texts, pr_ref, reviewer_texts
 from orchestrator.reviewer.jobs import REVIEW_NOW_SUFFIX, LineTurns, Notice, plan_jobs
@@ -194,11 +194,13 @@ def _review_info(job: Job, run: JobRun | None) -> dict:
 def _fix_info(job: Job, run: JobRun | None, pushed: bool, posting: bool) -> dict:
     """What the board shows of a PR's newest fix job (address or findings), whatever job is newer: its kind and state,
     whether it made a fix, whether that fix was pushed and whether a post of it is under way (Fix now, Fix findings…
-    and their "again" read these), and whether it touches protected files (the card's Push anyway…)."""
+    and their "again" read these), whether it touches protected files, whether it is pushed only on "push anyway"
+    (protected files or a failed lint: the card's Push anyway…) and its lint (run.fix["lint"], None without)."""
     run = run or JobRun(job.id)
     return {"id": job.id, "kind": job.kind, "state": job.state, "head": job.head_sha[:9],
             "started_at": run.started_at, "fix": bool(run.fix), "pushed": pushed, "posting": posting,
-            "protected": bool((run.fix or {}).get("protected"))}
+            "protected": bool((run.fix or {}).get("protected")), "needs_anyway": needs_anyway(run.fix or {}),
+            "lint": (run.fix or {}).get("lint")}
 
 
 def _why_not_fixable(cfg: ReviewerConfig, row: BoardRow, *, review_bodies: bool = True) -> str:
@@ -261,6 +263,8 @@ class RepoContext:
     commit_author: tuple[str, str] = ("", "")  # name, email of an address job's pushed commit
     # The repo's git.cleave_attribution; off, that commit carries the host's own git identity instead.
     cleave_attribution: bool = True
+    lint_command: str = ""  # the repo's lint gate, run on an address or findings job's fix; "": none
+    build_env: tuple[str, ...] = ()  # the host variables that lint gets (skill_flow.build_env)
 
     @property
     def scope(self) -> str:
@@ -319,6 +323,8 @@ class ReviewerService:
         self._merged: dict[str, dict[int, datetime]] = {}
         self._reran: dict[str, set[str]] = {}  # per repo, the empty commits Re-run CI pushed: never offered on them
         self._rerunning: set[tuple[str, int]] = set()  # the GitLab MRs whose Re-run CI GitLab has not answered yet
+        # Per GitLab MR, the Re-run CI starts so far: a poll drops a no_checks it read before one (_poll).
+        self._reruns: dict[tuple[str, int], int] = {}
 
     async def run(self, stop: asyncio.Event) -> None:
         """Poll every due repo, then wait until the next one is due (at most 60 s) or `stop`."""
@@ -433,6 +439,7 @@ class ReviewerService:
 
         previous = self._store.board(scope)
         update = build_board(snapshot, details, reviewed, previous, stamp)
+        reruns = {number: self._reruns.get((scope, number), 0) for number in update.rows}
         for number, row in update.rows.items():
             if _rerun_turn(ctx) in row.my_actions:
                 row.no_checks = await self._no_checks(ctx, row)
@@ -457,6 +464,9 @@ class ReviewerService:
             changed.append((by_id[job_id], job_state))
         for number, kind, head, key in plan.queue:
             changed.append((self._store.add_job(scope, number, kind, head, key, stamp), "queued"))
+        for number, row in update.rows.items():  # a Re-run CI started since its no_checks was read: that read is stale
+            if self._reruns.get((scope, number), 0) != reruns[number]:
+                row.no_checks = False
         self._store.replace_board(scope, update.rows)
         status, reason = ("ok", "") if doc_ok else ("doc_missing", f"{doc} not on {base}")
         # The poll's last store write. A failure before it is recorded from the state as loaded,
@@ -872,7 +882,9 @@ class ReviewerService:
 
     def _clear_no_checks(self, scope: str, number: int) -> None:
         """CI started again: the stored row no longer offers Re-run CI, so a second press before the next poll (which
-        reads the pipeline again) is refused rather than starting a second pipeline."""
+        reads the pipeline again) is refused rather than starting a second pipeline. A poll under way drops the
+        no_checks it read before (`_reruns`)."""
+        self._reruns[(scope, number)] = self._reruns.get((scope, number), 0) + 1
         board = self._store.board(scope)
         if number in board:
             board[number].no_checks = False

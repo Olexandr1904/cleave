@@ -128,7 +128,7 @@ def test_jira_notes_an_organization_that_reads_the_same_jira_project(tmp_path, m
     data = {"url": "https://Initech.atlassian.net", "email": "bot@example.com", "token": "t", "project_key": "SHOP"}
     body = post(client, "jira", data)
     assert body["ok"] is passed
-    assert body["note"] == "Organization initech also reads SHOP: your assigned tickets will be listed in both To do columns."
+    assert body["note"] == "Organization initech also reads SHOP: your assigned tickets will be listed in both Unsorted columns."
     assert post(client, "jira", {**data, "project_key": "POS"})["note"] == ""
     assert post(client, "jira", {**data, "url": "https://other.atlassian.net"})["note"] == ""
 

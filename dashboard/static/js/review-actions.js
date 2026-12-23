@@ -35,16 +35,29 @@ export function protectedConfirm(files) {
   return `The fix touches protected files: ${files.join(', ')}. Push it anyway?`;
 }
 
+// The question before pushing a fix that failed lint and touches no protected file.
+export function lintConfirm() {
+  return 'The fix failed lint. Push it anyway?';
+}
+
+// The question before a fix's "push anyway", or null for a plain push. The detail carries run.fix whole, without
+// the board's needs_anyway: the same rule as needs_anyway in orchestrator/reviewer/fix.py, protected files first.
+function anywayConfirm(fix) {
+  const files = fix.protected || [];
+  if (files.length) return protectedConfirm(files);
+  return fix.lint && fix.lint.result === 'failed' ? lintConfirm() : null;
+}
+
 function fixButtons(detail, withReplies) {
   const fix = detail.fix;
   if (!fix) return [];
   if (detail.pushed_sha) return withReplies ? [{ label: 'Reply all', command: { action: 'post_replies', all_replies: true } }] : [];
-  const protectedFiles = fix.protected || [];
-  if (protectedFiles.length) {
+  const confirm = anywayConfirm(fix);
+  if (confirm) {
     return [{
       label: withReplies ? 'Push anyway + reply all…' : 'Push anyway…',
       command: { action: withReplies ? 'push_post' : 'push', anyway: true },
-      confirm: protectedConfirm(protectedFiles),
+      confirm,
     }];
   }
   return withReplies
@@ -93,9 +106,9 @@ export function mainCommand(kind, detail) {
   if (kind === 'push') {
     if (!detail.fix_job || !detail.fix) return 'No fix to push.';
     const action = repliesOpen(detail) ? 'push_post' : 'push';
-    const files = detail.fix.protected || [];
-    return files.length
-      ? { jobId: detail.fix_job, command: { action, anyway: true }, confirm: protectedConfirm(files), pickEvent: false }
+    const confirm = anywayConfirm(detail.fix);
+    return confirm
+      ? { jobId: detail.fix_job, command: { action, anyway: true }, confirm, pickEvent: false }
       : { jobId: detail.fix_job, command: { action }, confirm: null, pickEvent: false };
   }
   if (kind === 'replies') {

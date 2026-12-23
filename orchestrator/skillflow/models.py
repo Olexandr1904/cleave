@@ -7,6 +7,7 @@ RUN_STATES = ("queued", "running", "waiting", "gates", "pr_open", "stopped", "no
               "deferred", "dropped", "interrupted")
 PARKED_STATES = ("waiting", "stopped", "interrupted")        # Approve moves these on
 REPLY_STATES = (*PARKED_STATES, "no_change")                 # a text reply resumes the session
+MOVABLE_STATES = (*PARKED_STATES, "no_change")               # Back to Unsorted and Move take these
 DROPPABLE_STATES = ("queued", "deferred", *PARKED_STATES)
 FINAL_STATES = ("pr_open", "no_change", "failed", "dropped")
 # A run of the ticket in any other state may still work in the ticket's worktree, and keeps the ticket from

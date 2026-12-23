@@ -194,14 +194,48 @@ async def test_gitlab_retry_after_a_refused_note_starts_past_it(tmp_path):
     assert sum(write[2]["body"].startswith("**NPE on an empty list**") for write in fake.writes) == 1
 
 
-@pytest.mark.parametrize("status", [401, 403, 429, 500])
+@pytest.mark.parametrize("status", [401, 403, 429])
 async def test_gitlab_retry_keeps_a_note_refused_for_another_cause(tmp_path, status):
-    # The token's rights, a rate limit or GitLab itself: the note may land on a retry.
+    # The token's rights or a rate limit: the note may land on a retry.
     fake = FakeGitLab(fail={2}, fail_status=status)
     rig = Rig(tmp_path, fake)
     out = await rig.post(ReplyCommand("post", (1, 2, 5), "COMMENT"))
-    assert out.state == "partial" and "refused the note" not in out.text
+    assert out.state == "partial" and "refused the note" not in out.text and "did not answer" not in out.text
     assert out.text.endswith('Reply "post 1 2 no summary" to post the rest.')
+
+
+@pytest.mark.parametrize("status", [500, 502])
+async def test_gitlab_partial_post_leaves_a_note_gitlab_did_not_answer_out_of_its_retry(tmp_path, status):
+    # GitLab itself failed on #1's note (unit 2) after the body note landed: the note may still land after the
+    # check, so the answer says so and its retry leaves #1 out, which could post it twice.
+    fake = FakeGitLab(fail={2}, fail_status=status)
+    rig = Rig(tmp_path, fake)
+    out = await rig.post(ReplyCommand("post", (1, 2, 5), "COMMENT"))
+    assert (out.state, out.text) == ("partial", (
+        f"Partly posted on !12 at 26c4929c5: note 1 of 3 landed ({urls(1001)}); landed 5; not landed 1 2 — GitLab"
+        f" shows no note for #1; GitLab {status} on unit 2. GitLab did not answer the note of 1, which may still"
+        " land, so Cleave does not try it again: check the PR on GitLab before you post it yourself.\n"
+        'Reply "post 2 no summary" to post the rest.'))
+    [post] = rig.posts()
+    assert (post.state, [item["n"] for item in post.landed]) == ("partial", [5])
+    out = await rig.post(ReplyCommand("post", (2,), "COMMENT", no_summary=True))
+    assert out.state == "posted"
+    assert [path for _, path, _ in fake.writes] == ["/notes", "/discussions", "/discussions"]
+    assert sum(write[2]["body"].startswith("**NPE on an empty list**") for write in fake.writes) == 1
+
+
+async def test_gitlab_partial_post_counts_a_note_gitlab_did_not_answer_once_gitlab_shows_it(tmp_path):
+    # GitLab took #1's note but its answer was a 502: the post check shows it, so it landed (the forge alone says
+    # what landed), and the retry is #2 alone.
+    fake = FakeGitLab(fail={2}, fail_status=502, lands=True)
+    rig = Rig(tmp_path, fake)
+    out = await rig.post(ReplyCommand("post", (1, 2, 5), "COMMENT"))
+    assert (out.state, out.text) == ("partial", (
+        f"Partly posted on !12 at 26c4929c5: note 1, 2 of 3 landed ({urls(1001, 1002)}); landed 1 5; not landed 2"
+        " — GitLab shows no note for #2; GitLab 502 on unit 2.\n"
+        'Reply "post 2 no summary" to post the rest.'))
+    [post] = rig.posts()
+    assert (post.state, post.review_ids) == ("partial", [1001, 1002])
 
 
 REFUSED_1 = "GitLab refused the note of 1, so Cleave does not try it again: post it on GitLab yourself."
@@ -262,6 +296,19 @@ async def test_gitlab_first_note_refused_for_another_cause_reads_as_before(tmp_p
         f"Not posted on !12: GitLab shows no note for #1; GitLab {status} on unit 1."))
 
 
+@pytest.mark.parametrize("status", [500, 502])
+async def test_gitlab_first_note_gitlab_did_not_answer_may_have_landed(tmp_path, status):
+    # GitLab itself failed on the run's first write: the note may still land after the check, so the post is never
+    # "Not posted", whose retry could post it twice; the next post needs "anyway".
+    rig = Rig(tmp_path, FakeGitLab(fail={1}, fail_status=status))
+    out = await rig.post(ReplyCommand("post", (1, 2), "COMMENT", no_summary=True))
+    assert (out.state, out.text) == ("unverified", (
+        f"Posting on !12 ran, but GitLab does not show it as planned (GitLab shows no note for #1; GitLab {status} on"
+        f" unit 1). Check the PR on GitLab before posting again: {MR_URL}"))
+    [post] = rig.posts()
+    assert post.state == "unverified"
+
+
 async def test_gitlab_the_refused_note_alone_left_offers_no_retry(tmp_path):
     fake = FakeGitLab(fail={3}, fail_status=422)
     rig = Rig(tmp_path, fake)
@@ -274,17 +321,20 @@ async def test_gitlab_the_refused_note_alone_left_offers_no_retry(tmp_path):
 
 async def test_gitlab_partial_approve_keeps_the_approval_in_its_retry(tmp_path):
     # GitLab approves after the last note: a post cut short at #2 sent no approval, so its retry still approves.
+    # GitLab did not answer #2's note, which may still land: the retry leaves #2 out.
     fake = FakeGitLab(fail={3}, fail_status=504)
     rig = Rig(tmp_path, fake)
     out = await rig.post(ReplyCommand("post", (1, 2, 3), "APPROVE"))
     assert (out.state, out.text) == ("partial", (
         f"Partly posted on !12 at 26c4929c5: note 1, 2 of 4 landed ({urls(1001, 1002)}); landed 1;"
-        " not landed 2 3 — GitLab shows no note for #2; GitLab 504 on unit 3.\n"
-        'Reply "post 2 3 approve no summary" to post the rest.'))
+        " not landed 2 3 — GitLab shows no note for #2; GitLab 504 on unit 3. GitLab did not answer the note of 2,"
+        " which may still land, so Cleave does not try it again: check the PR on GitLab before you post it"
+        ' yourself.\nReply "post 3 approve no summary" to post the rest.'))
     assert fake.approvers == []
-    out = await rig.post(ReplyCommand("post", (2, 3), "APPROVE", no_summary=True))
+    out = await rig.post(ReplyCommand("post", (3,), "APPROVE", no_summary=True))
     assert out.state == "posted"
     assert fake.writes[-1][:2] == ("POST", "/approve") and fake.approvers == [{"id": ME_ID, "username": ME}]
+    assert sum(write[2].get("body", "").startswith("**Retry without backoff**") for write in fake.writes) == 1
 
 
 async def test_gitlab_partial_approve_with_only_the_approval_left(tmp_path):
@@ -487,6 +537,40 @@ async def test_gitlab_replies_read_failure_keeps_what_landed(tmp_path):
     assert "GitLab 502" in out.text
     [post] = rig.posts()
     assert post.state == "unverified" and [item["n"] for item in post.landed] == [1, 2]
+
+
+async def test_gitlab_reply_gitlab_did_not_answer_may_have_landed(tmp_path):
+    # GitLab itself failed on the first reply: it may still land after the check, so it is never "Not posted".
+    fake = FakeGitLab(discussions=THREE_THREADS, fail={1}, fail_status=502)
+    rig = await prepared_rig(tmp_path, fake, THREE_REPLIES)
+    out = await rig.post(ReplyCommand("post_replies", (1, 2, 3)))
+    assert (out.state, out.text) == ("unverified", (
+        "Posting on !12 ran, but GitLab does not show it as planned (#1: no new reply of yours in thread d1; #2: no"
+        " new reply of yours in thread d2; #3: no new reply of yours in thread d3; GitLab 502 on the reply for #1)."
+        f" Check the PR on GitLab before posting again: {MR_URL}"))
+    [post] = rig.posts()
+    assert post.state == "unverified"
+
+
+async def test_gitlab_partial_replies_with_a_reply_gitlab_did_not_answer(tmp_path):
+    # Reply 1 lands, GitLab fails on reply 2 with a 502: unverified, as for a tool that timed out. Its retry reads
+    # GitLab's discussions first, so reply 2, landed meanwhile, is not posted twice.
+    fake = FakeGitLab(discussions=THREE_THREADS, fail={2}, fail_status=502)
+    rig = await prepared_rig(tmp_path, fake, THREE_REPLIES)
+    out = await rig.post(ReplyCommand("post_replies", (1, 2, 3)))
+    assert (out.state, out.text) == ("unverified", (
+        "Partly posted replies on !12 — #2: no new reply of yours in thread d2; #3: no new reply of yours in thread"
+        f" d3; GitLab 502 on the reply for #2.\n1: replied {MR_URL}#note_1001\n"
+        f"Check the PR on GitLab before posting again: {MR_URL}\n"
+        'Reply "post replies 2 3" to post the rest.'))
+    [post] = rig.posts()
+    assert (post.state, [item["n"] for item in post.landed]) == ("unverified", [1])
+    late = note(1099, ME, "Reply 2.", resolvable=True)
+    next(d for d in fake.discussions if d["id"] == "d2")["notes"].append(late)
+    out = await rig.post(ReplyCommand("post_replies", (2, 3)))
+    assert out.state == "posted"
+    assert [path for _, path, _ in fake.writes] == ["/discussions/d1/notes", "/discussions/d2/notes",
+                                                    "/discussions/d3/notes"]
 
 
 async def test_gitlab_replies_read_failure_before_the_confirm_run_posts_nothing(tmp_path):

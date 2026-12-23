@@ -24,7 +24,7 @@ def store(tmp_path):
 
 def test_migrations_applied(tmp_path):
     conn = connect(tmp_path / "r.db")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) == 11
 
 
 def _tables(conn):
@@ -53,7 +53,7 @@ def test_a_database_from_before_keeps_its_runs_and_loses_its_comparisons(tmp_pat
     old.commit()
     old.close()
     conn = connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
     assert "comparisons" not in _tables(conn)
     for table in ("skill_runs", "skill_skips", "assigned_tickets"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (1,)

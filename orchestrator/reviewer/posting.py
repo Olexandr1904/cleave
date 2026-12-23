@@ -31,7 +31,7 @@ from config.schemas import POSTER_PLACEHOLDERS, REPLIES_PLACEHOLDERS
 from orchestrator.reviewer.board import FIX_KINDS
 from orchestrator.reviewer.clone import CloneError
 from orchestrator.reviewer.commands import placeholder_values
-from orchestrator.reviewer.fix import PATCH_NAME
+from orchestrator.reviewer.fix import PATCH_NAME, needs_anyway
 from orchestrator.reviewer.forge import ForgeError, ReviewCheck, same_login
 from orchestrator.reviewer.forge_words import GITHUB, GITLAB, forge_name, pr_ref
 from orchestrator.reviewer.grammar import ReplyCommand, check_command, retry_text
@@ -445,10 +445,10 @@ class Posting:
         # A batch landed only when GitHub shows it (check.landed, the forge's to say). The tool's own lines alone
         # never count.
         if not check.landed:
-            if check.new or batches or unknown or result.timed_out or not failed:
+            if check.new or batches or unknown or result.timed_out or result.unanswered or not failed:
                 # It may have landed: GitHub shows something else new, or the tool reports it posted (or cannot
-                # say, or says what Cleave does not understand). Never "Not posted"; no review id is recorded, so
-                # the next post needs "anyway".
+                # say, or says what Cleave does not understand, or a write it made got no answer). Never "Not
+                # posted"; no review id is recorded, so the next post needs "anyway".
                 self._end(post, "unverified", error=why)
                 return PostOutcome("unverified", not_shown_line(number, why, pr.url))
             self._end(post, "failed", error=why)
@@ -464,6 +464,11 @@ class Posting:
         missing = sorted(set(plan.inline + plan.in_body) - set(landed))
         # The tool reports them, GitHub does not show them.
         unconfirmed = [i for i, _, _ in batches or () if i > len(landed_batches)]
+        # GitLab's poster stopped on a note GitLab did not answer, the one after those it reports landed: when GitLab
+        # does not show it, it may still land, so no retry names it (as nothing landed: never "Not posted").
+        stopped = len(batches or ()) + 1
+        unanswered = ([n for n in plan.batches[stopped - 1] if n in missing]
+                      if result.unanswered and stopped <= plan.reviews else [])
         stamp = self._end(post, "partial", landed=_landed(items, plan, landed), summary_posted=plan.summary,
                           comments=sum(n in plan.inline for n in landed), review_ids=list(check.ids),
                           urls=[url for _, url in landed_batches], error=why)
@@ -475,9 +480,9 @@ class Posting:
         approve_left = cmd.event == "APPROVE" and ctx.forge.name != GITHUB and not check.approved
         # A note the forge refused for what it is would be refused again: the retry leaves it out, and says so.
         refused = [n for n in missing if n in result.refused]
-        retry = _retry(cmd, missing, refused, cmd.no_summary or plan.summary, approve_left)
+        retry = _retry(cmd, missing, refused + unanswered, cmd.no_summary or plan.summary, approve_left)
         return PostOutcome("partial", partial_line(number, head, landed_batches, plan.reviews, landed, missing, why,
-                                                   retry, unconfirmed, refused))
+                                                   retry, unconfirmed, refused, unanswered))
 
     async def _approve(self, ctx: RepoContext, job: Job, me: str, cmd: ReplyCommand) -> PostOutcome:
         """An APPROVE without a body: one POST through the forge reader, never retried, then the post-condition."""
@@ -595,7 +600,7 @@ class Posting:
             # A reply that reports a fix names the job's head: the pushed commit, or the head the fix was already
             # on when the job changed no code. Cleave writes the SHA; the model's entry never carries one.
             unpushed = next((e["n"] for e in entries if e.get("fixed") is True), None) if run.fix and not push else None
-            if unpushed is not None and run.fix.get("protected"):
+            if unpushed is not None and needs_anyway(run.fix):
                 raise _Refused(tr('#{n} reports a fix that is not pushed: reply "push anyway" first. Nothing was done.',
                                   n=unpushed))
             if unpushed is not None:
@@ -709,9 +714,9 @@ class Posting:
         (its text, by me) new in its thread, each resolved thread gone, each review-body answer `answered`. A
         resolved thread is not listed, so its reply is the tool's report. Every step GitHub shows is recorded as
         landed. Once anything landed the post is partly posted, never "Not posted"; a step the tool reports that
-        GitHub does not show, an entry left out that GitHub does not show posted, or a report of the tool's that is
-        not known (`results` None: its output, `unknown`, was not understood, or the run timed out) leaves it
-        unverified."""
+        GitHub does not show, an entry left out that GitHub does not show posted, a report of the tool's that is
+        not known (`results` None: its output, `unknown`, was not understood, or the run timed out), or a write the
+        forge did not answer (`unanswered`) leaves it unverified."""
         number, unknown = job.number, result.unknown
         by_n = {entry["n"]: entry for entry in entries}
         steps = [(n, kind) for n in sorted(planned) for kind in planned[n]]
@@ -767,7 +772,7 @@ class Posting:
             why += f"; {result.failure}"
         if unknown and not result.timed_out:  # a run cut short leaves no output to understand
             why += f"; {_not_understood(unknown)}"
-        uncertain = bool(failure or unexpected or left_out or result.timed_out or not known
+        uncertain = bool(failure or unexpected or left_out or result.timed_out or result.unanswered or not known
                          or any(reported[(n, kind)] for n, kinds in missing.items() for kind in kinds))
         if not seen:
             state = "unverified" if uncertain else "failed"
@@ -792,8 +797,8 @@ class Posting:
                        then_post: bool = False) -> PostOutcome:
         """A fix job's patch (an address or a findings job's) committed on the PR head and pushed, under the posting
         lock; never raises but a cancellation, which leaves the Post `posting` for the restart's recover().
-        `anyway`: the operator's "push anyway", which pushes a fix with protected files too; `then_post`: a post of
-        the replies follows, so the answer names no "post replies" to send."""
+        `anyway`: the operator's "push anyway", which pushes a fix with protected files or a failed lint too;
+        `then_post`: a post of the replies follows, so the answer names no "post replies" to send."""
         async with self._lock:
             try:
                 return await self._push_fix(ctx, job, anyway, then_post)
@@ -811,9 +816,11 @@ class Posting:
         run = self._store.run(job.id)
         if job.kind not in FIX_KINDS or not run.fix:
             raise _Refused(tr("This job changed no code: nothing to push."))
-        if run.fix.get("protected") and not anyway:
-            raise _Refused(tr('The fix touches protected files ({paths}): Cleave pushes it only on "push anyway". '
-                              "Nothing was done.", paths=", ".join(run.fix["protected"])))
+        if needs_anyway(run.fix) and not anyway:
+            if run.fix.get("protected"):
+                raise _Refused(tr('The fix touches protected files ({paths}): Cleave pushes it only on '
+                                  '"push anyway". Nothing was done.', paths=", ".join(run.fix["protected"])))
+            raise _Refused(tr('The fix failed lint: Cleave pushes it only on "push anyway". Nothing was done.'))
         if (landed := self._store.push_of(job)) is not None:
             raise _Refused(tr("Already pushed as {sha}. Nothing was done.", sha=landed.sha[:9]))
         patch = Path(run.job_dir) / PATCH_NAME
@@ -1259,9 +1266,9 @@ def _held_anyway(result: PosterRun) -> str:
 
 
 def _retry(cmd: ReplyCommand, missing: list[int], refused: list[int], no_summary: bool, approve_left: bool) -> str:
-    """The reply that posts the numbers of `missing` but `refused` (notes the forge refused for what it is), the
-    command's flags kept, "" when none is left: "approve" only while `approve_left`, alone ("approve no summary")
-    once no number is left."""
+    """The reply that posts the numbers of `missing` but `refused` (notes the forge refused for what it is, or did
+    not answer), the command's flags kept, "" when none is left: "approve" only while `approve_left`, alone
+    ("approve no summary") once no number is left."""
     event = "COMMENT" if cmd.event == "APPROVE" and not approve_left else cmd.event
     if rest := [n for n in missing if n not in refused]:
         return retry_text(rest, event, no_summary=no_summary, anyway=cmd.anyway)

@@ -905,6 +905,12 @@ def _parse_reviewer_section(
         commands[f"reviewer.process.prepare_steps.{i}"] = check_command(step, f"reviewer.process.prepare_steps.{i}")
     check_command(process.helper_scripts, "reviewer.process.helper_scripts")
     check_command(process.address_protected, "reviewer.process.address_protected")
+    check_command(process.lint_paths, "reviewer.process.lint_paths")
+    # fnmatch's `*` crosses `/`: a glob that does not start with a directory name can match any module.
+    if broad := next((p for p in process.lint_paths if any(c in p.split("/")[0] for c in "*?[")), None):
+        raise fail(f"reviewer.process.lint_paths: {broad!r} has a wildcard in its first path segment, so it can "
+                   "reach a module the lint compiles and loads; start it with a directory name (app/src/*)",
+                   "reviewer.process.lint_paths")
 
     for name in ("doc", "run_dir", "replies_plan", "address_doc"):
         value = getattr(process, name)

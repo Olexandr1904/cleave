@@ -102,15 +102,16 @@ def thread(disc_id, *notes):
 class FakeGitLab:
     """GitLab's REST for MR 12 over respx: the MR (its head per read from `heads`, the last repeating), its
     discussions and approvals as state the writes change. `fail`: the writes (1-based, in order) answered with
-    `fail_status` instead; `reads_down_after`: once that many writes landed, a discussions read answers 502."""
+    `fail_status` instead; `lands`: a failed diff discussion lands all the same (GitLab took it, then failed to
+    answer); `reads_down_after`: once that many writes landed, a discussions read answers 502."""
 
     def __init__(self, *, heads=(HEAD,), discussions=(), approvers=(), files=FILES, fail=(), fail_status=500,
-                 reads_down_after=None):
+                 lands=False, reads_down_after=None):
         self.heads = list(heads)
         self.discussions = copy.deepcopy(list(discussions))
         self.approvers = list(approvers)
         self.files = files
-        self.fail, self.fail_status = set(fail), fail_status
+        self.fail, self.fail_status, self.lands = set(fail), fail_status, lands
         self.reads_down_after = reads_down_after
         self.writes: list[tuple[str, str, dict]] = []  # (method, path after the MR's, JSON body or query)
         self._ids = itertools.count(1001)
@@ -163,13 +164,13 @@ class FakeGitLab:
 
     def _add_discussion(self, request):
         data = json.loads(request.content)
-        if (refused := self._write(request, data)) is not None:
+        if (refused := self._write(request, data)) is not None and not self.lands:
             return refused
         pos = {"old_line": None, **data["position"]}
         discussion = {"id": f"disc{len(self.discussions) + 1}", "individual_note": False,
                       "notes": [self._note(data["body"], pos)]}
         self.discussions.append(discussion)
-        return httpx.Response(201, json=discussion)
+        return refused if refused is not None else httpx.Response(201, json=discussion)
 
     def _approve(self, request):
         data = json.loads(request.content)
@@ -358,7 +359,7 @@ async def test_confirm_posts_in_order_and_ledgers(tmp_path):
 async def test_confirm_stops_at_failure(tmp_path):
     fake = FakeGitLab(fail={2})
     values, run = await confirm(tmp_path, (1, 2, 5), fake)
-    assert (run.timed_out, run.returncode, run.failure) == (False, 1, "GitLab 500 on unit 2")
+    assert (run.timed_out, run.returncode, run.failure, run.unanswered) == (False, 1, "GitLab 500 on unit 2", True)
     assert run.parsed == [(1, 3, f"{MR_URL}#note_1001")]
     assert [path for _, path, _ in fake.writes] == ["/notes", "/discussions"]  # unit 3 never tried
     assert ledger_of(values) == [{"body": BODY, "summary": True, "note_id": 1001},
@@ -374,6 +375,7 @@ async def test_confirm_names_the_items_of_a_note_gitlab_refuses(tmp_path, fail, 
     fake = FakeGitLab(fail={fail}, fail_status=status)
     _, run = await confirm(tmp_path, (1, 2, 5), fake)
     assert (run.returncode, run.failure, run.refused) == (1, f"GitLab {status} on unit {fail}", refused)
+    assert run.unanswered is (status >= 500)   # GitLab itself failed: the note may have landed
     assert len(fake.writes) == fail
 
 
@@ -389,7 +391,7 @@ async def test_confirm_approves_last(tmp_path):
 async def test_confirm_says_a_refused_approval(tmp_path):
     fake = FakeGitLab(fail={2}, fail_status=409)
     _, run = await confirm(tmp_path, (1,), fake, event="APPROVE", no_summary=True)
-    assert (run.returncode, run.failure) == (1, "GitLab 409 on the approval")
+    assert (run.returncode, run.failure, run.unanswered) == (1, "GitLab 409 on the approval", False)
     assert run.parsed == [(1, 1, f"{MR_URL}#note_1001")]
 
 
@@ -580,9 +582,19 @@ async def test_replies_stop_at_failure(tmp_path):
     with respx.mock(assert_all_called=False) as mock:
         fake.mount(mock)
         done = await GitLabPoster(reader()).replies(tmp_path, values, confirm=True)
-    assert (done.returncode, done.failure) == (1, "GitLab 403 on the resolve for #1")
+    assert (done.returncode, done.failure, done.unanswered) == (1, "GitLab 403 on the resolve for #1", False)
     assert done.parsed == [{"n": 1, "replied": f"{MR_URL}#note_1001"}]
     assert len(fake.writes) == 2
+
+
+async def test_replies_say_a_write_gitlab_did_not_answer(tmp_path):
+    values = replies_job(tmp_path, PLAN)
+    fake = FakeGitLab(discussions=DISCUSSIONS, fail={1}, fail_status=502)
+    with respx.mock(assert_all_called=False) as mock:
+        fake.mount(mock)
+        done = await GitLabPoster(reader()).replies(tmp_path, values, confirm=True)
+    assert (done.returncode, done.failure, done.unanswered, done.parsed) == (
+        1, "GitLab 502 on the reply for #1", True, [])
 
 
 async def test_replies_refuse_review_id(tmp_path):

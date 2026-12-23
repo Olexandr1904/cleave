@@ -42,14 +42,18 @@ class ManualTake:
         self._runs = runs                        # the skill runs: a label-free ticket goes to its latest run's repo
         self._served = served                    # the scopes a skill runner serves
 
-    async def __call__(self, ticket_ids: list[str], *, scope: str | None = None) -> dict[str, list[str]]:
+    async def __call__(self, ticket_ids: list[str], *, scope: str | None = None, carry: dict | None = None,
+                       handoff: str = "") -> dict[str, list[str]]:
         """`scope` ("<project>/<repo>", sent by Take again) takes one key into that repo when the project is label-free
-        (a repo no runner serves is refused, not swapped for another); otherwise it is not used."""
+        (a repo no runner serves is refused, not swapped for another); otherwise it is not used. `carry` and `handoff`
+        (Move's, SkillIntake.take's) go with one key only."""
+        if len(ticket_ids) != 1:
+            carry, handoff = None, ""
         if scope is not None and len(ticket_ids) == 1:
             project_id, _, repo_id = scope.partition("/")
             project = self._projects.get(project_id)
             if project is not None and is_label_free(project):
-                return await self.take_into(ticket_ids[0], project_id, repo_id)
+                return await self.take_into(ticket_ids[0], project_id, repo_id, carry=carry, handoff=handoff)
         valid: list[str] = []
         invalid: list[str] = []
         rest: list[str] = []    # the staged path's: unknown to every tracker, or of no repo
@@ -60,7 +64,8 @@ class ManualTake:
                 rest.append(key)
                 continue
             ticket = found[0]
-            reason = placed if isinstance(placed, str) else await self._take(ticket, *placed)
+            reason = placed if isinstance(placed, str) else await self._take(ticket, *placed, carry=carry,
+                                                                             handoff=handoff)
             if reason:
                 invalid.append(f"{ticket.id}: {reason}")
             else:
@@ -71,9 +76,10 @@ class ManualTake:
             invalid += staged["invalid"]
         return {"valid": valid, "invalid": invalid}
 
-    async def take_into(self, key: str, project_id: str, repo_id: str) -> dict[str, list[str]]:
-        """The ticket taken into the repo named, for a label-free project (To do's Take, Take again): no label is read
-        or written. Answers as a call does."""
+    async def take_into(self, key: str, project_id: str, repo_id: str, *, carry: dict | None = None,
+                        handoff: str = "") -> dict[str, list[str]]:
+        """The ticket taken into the repo named, for a label-free project (To do's Take, Take again): no label is
+        read or written. Answers as a call does."""
         project = self._projects.get(project_id)
         name = (project.config.project.name if project else "") or project_id
         if project is None:
@@ -93,8 +99,34 @@ class ManualTake:
             if key_prefix(key) != (project.config.tracker.jira.project_key or "").upper():
                 reason = f"not a ticket of {name}"      # Jira answered a moved ticket under its new key
             else:
-                reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker)
+                reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker, carry=carry,
+                                          handoff=handoff)
         return {"valid": [], "invalid": [f"{key}: {reason}"]} if reason else {"valid": [key], "invalid": []}
+
+    async def take_placed(self, key: str, project_id: str, repo_id: str, *, carry: dict | None = None,
+                          handoff: str = "", held_ok: bool = False) -> dict[str, list[str]]:
+        """Move's take: the ticket taken into the repo named, in a labelled project as in a label-free one; no label
+        is read, so another repo label the ticket carries does not route it elsewhere. Under the pauses and the
+        intake's rules, as a call's take; `held_ok`: the intake's hold (Move's own) does not refuse it. Answers as a
+        call does."""
+        project = self._projects.get(project_id)
+        tracker = self._trackers.get(project_id)
+        if project is None or repo_id not in project.repos:
+            return {"valid": [], "invalid": [f"{key}: {scope_of(project_id, repo_id)} is not known to this daemon"]}
+        ticket = None if tracker is None else await _ticket(tracker, key)
+        if ticket is None:
+            return {"valid": [], "invalid": [f"{key}: not found"]}
+        if ticket.id.upper() != key.upper():
+            # Jira answered a moved ticket under its new key, as take_into refuses it.
+            reason = f"not a ticket of {project.config.project.name or project_id}"
+        else:
+            reason = await self._take(ticket, project_id, repo_id, project.repos[repo_id], tracker, carry=carry,
+                                      handoff=handoff, held_ok=held_ok)
+        return {"valid": [], "invalid": [f"{ticket.id}: {reason}"]} if reason else {"valid": [ticket.id], "invalid": []}
+
+    def hold(self, project_id: str, key: str):
+        """The intake's hold of the ticket (SkillIntake.hold)."""
+        return self._intake.hold(project_id, key)
 
     async def _find(self, key: str) -> tuple[TicketData, TrackerInterface, str] | None:
         """The ticket from the first tracker that returns it, that tracker, and its project."""
@@ -154,7 +186,8 @@ class ManualTake:
         return None
 
     async def _take(self, ticket: TicketData, project_id: str, repo_id: str, repo_cfg: RepoConfig,
-                    tracker: TrackerInterface) -> str:
+                    tracker: TrackerInterface, *, carry: dict | None = None, handoff: str = "",
+                    held_ok: bool = False) -> str:
         """Why no run was made; "" when one was. The pauses refuse in the staged path's own words."""
         if not self._is_running(project_id, repo_id):
             if self._paused_globally():
@@ -162,7 +195,8 @@ class ManualTake:
             return f'tickets are paused for {project_id}/{repo_id} — send "tickets start {project_id}/{repo_id}"'
         scope = scope_of(project_id, repo_id)
         try:
-            taken = await self._intake.take(ticket, project_id, repo_id, repo_cfg, tracker, explicit=True)
+            taken = await self._intake.take(ticket, project_id, repo_id, repo_cfg, tracker, explicit=True,
+                                            carry=carry, handoff=handoff, held_ok=held_ok)
         except Exception as e:
             # Its class only: the text may carry a path or the tracker's words, and the answer goes to the chat.
             logger.warning("Skill run not taken for %s (%s): %s", ticket.id, scope, _where(e))
