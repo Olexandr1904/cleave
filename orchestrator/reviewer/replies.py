@@ -73,7 +73,8 @@ OUTCOME = {
     "queued": N_("queued"),
     "refused": N_("refused"),
 }
-# The outcomes whose announcement links what landed, and the states of the Post it links (the same two words).
+# The outcomes whose announcement links what landed, and the states of the Post it links (the same two words). Off
+# GitHub an unverified one links its Post too, when that records something landed.
 _LINKED = ("posted", "partial")
 _NOTE_MAX = 200  # characters of an answer a job's live message takes as a line of its log
 
@@ -387,21 +388,24 @@ class ReviewerReplies:
         """Tell the chat what a command run from the dashboard did ("🖥 Dashboard: push — done"), in the job's
         language, as a reply to its message (the last part); nothing when the job has no message. A post or push that
         landed, fully or partly, adds the first link of the job's newest Post that did: the one it
-        made. While the job's message is the live one, a line that fits one of its log (the
-        command's own text may not) is a note in it instead, the outcome's word linking that. Then
-        the fix message's buttons, as the job's state has them now."""
+        made (off GitHub, an unverified one that records something landed too). While the job's message is
+        the live one, a line that fits one of its log (the command's own text may not) is a note in it
+        instead, the outcome's word linking that. Then the fix message's buttons, as the job's state has
+        them now."""
         job = self._store.job(job_id)
         run = self._store.run(job_id)
         if run is not None and run.message_ids:
-            with reviewer_texts(*self._anchor_texts(job_id, job.scope)):
+            language, forge = self._anchor_texts(job_id, job.scope)
+            with reviewer_texts(language, forge):
                 outcome = tr(OUTCOME[state])
                 text = tr("🖥 Dashboard: {command} — {outcome}", command=describe(cmd, job.head_sha),
                           outcome=outcome)
                 url = ""
-                if state in _LINKED:
+                states = ("unverified",) if state == "unverified" and forge != GITHUB else _LINKED
+                if state in states:
                     post = next((p for p in self._store.posts(job.scope, job.number)
-                                 if p.job_id == job_id and p.state in _LINKED), None)
-                    if post is not None and post.urls:
+                                 if p.job_id == job_id and p.state in states), None)
+                    if post is not None and post.urls and (post.landed or state in _LINKED):
                         url = post.urls[0]
                 note = linked(text, [(outcome, url)]) if url else text
                 if (self._chat is None or not _one_line(text)

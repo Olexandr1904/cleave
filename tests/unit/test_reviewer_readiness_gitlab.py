@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 import respx
 
 from integrations.gitlab.gitlab_adapter import GitLabAdapter
@@ -12,7 +13,8 @@ from orchestrator.reviewer.readiness import parse_threads_snapshot
 from orchestrator.reviewer.readiness_gitlab import GitLabReadiness, involves, thread_entry, turns_for
 
 API = "https://gitlab.example.com/api/v4"
-MRS = f"{API}/projects/team%2Fexample-repo/merge_requests"
+PROJECT = f"{API}/projects/team%2Fexample-repo"
+MRS = f"{PROJECT}/merge_requests"
 WEB = "https://gitlab.example.com/team/example-repo"
 HEAD, OLD = "a" * 40, "b" * 40
 T0, T1, T2, T3 = (f"2026-12-17T1{h}:00:00.000Z" for h in range(4))
@@ -84,7 +86,8 @@ def turns(the_mr=None, discussions=(), reviewers=None, commits=PUSHED, approvals
         reviewers = [reviewer(r["username"]) for r in the_mr["reviewers"]]
     if versions is None:
         versions = pushed_one_by_one(commits)
-    return turns_for(the_mr, list(discussions), list(reviewers), list(commits), list(versions), list(approvals))
+    return turns_for(the_mr, list(discussions), list(reviewers), list(commits), list(versions), list(approvals),
+                     the_mr["head_pipeline"])
 
 
 def actions(found, action):
@@ -265,15 +268,11 @@ def test_fix_checks_failed_pipeline():
     canceled = mr(head_pipeline={"id": 90, "sha": HEAD, "status": "canceled"})
     assert actions(turns(canceled), "fix_checks") == [Turn("alice", "fix_checks")]
     assert actions(turns(), "fix_checks") == []
-    # A failed pipeline of an earlier head is not the head's.
-    assert actions(turns(mr(head_pipeline={"id": 80, "sha": OLD, "status": "failed"})), "fix_checks") == []
 
 
 def test_fix_checks_no_pipeline_ci_must_pass():
     must = mr(head_pipeline=None, detailed_merge_status="ci_must_pass")
     assert actions(turns(must), "fix_checks") == [Turn("alice", "fix_checks")]
-    assert actions(turns(mr(head_pipeline={"id": 80, "sha": OLD, "status": "success"},
-                            detailed_merge_status="ci_must_pass")), "fix_checks") == [Turn("alice", "fix_checks")]
     assert actions(turns(mr(head_pipeline=None)), "fix_checks") == []  # no pipeline required
     running = mr(head_pipeline={"id": 90, "sha": HEAD, "status": "running"}, detailed_merge_status="ci_must_pass")
     assert actions(turns(running), "fix_checks") == []
@@ -382,6 +381,80 @@ async def test_board_reads_cached_by_updated_at(tmp_path):
     routes["list"].respond(json=[{**mine, "updated_at": T1}])
     await readiness.board(tmp_path)
     assert [routes[r].call_count for r in reads] == [3, 3, 3, 2, 2, 2, 2, 2]
+
+
+@respx.mock
+async def test_board_drops_the_turn_of_a_thread_resolved_with_no_new_updated_at(tmp_path):
+    # GitLab leaves the MR's updated_at alone when a discussion is resolved without a note.
+    asked = thread("d1", note(1, "bob"))
+    theirs = {"mr": mr(13, author="carol", reviewers=("bob",)), "discussions": [asked]}  # not alice's: not shown
+    routes = serve("alice", {"mr": mr(12), "discussions": [asked]}, theirs)
+    readiness = GitLabReadiness(reader())
+    [row] = (await readiness.board(tmp_path)).prs
+    assert actions(row.turns, "answer_threads") == [Turn("alice", "answer_threads", ("d1",))]
+    assert routes["12/discussions"].call_count == 1  # a read made in this poll is not made again
+    [row] = (await readiness.board(tmp_path)).prs  # still unresolved: the turn stays, for one more read
+    assert actions(row.turns, "answer_threads") and routes["12/discussions"].call_count == 2
+    routes["12/discussions"].respond(json=[thread("d1", note(1, "bob"), resolved=True)])
+    [row] = (await readiness.board(tmp_path)).prs
+    assert actions(row.turns, "answer_threads") == [] and routes["12/discussions"].call_count == 3
+    await readiness.board(tmp_path)  # no turn left to go stale: from the cache again
+    assert routes["12/discussions"].call_count == 3
+    assert routes["13/discussions"].call_count == 1 and routes["12/approvals"].call_count == 1
+
+
+@respx.mock
+async def test_board_reads_no_thread_again_that_is_nobodys_turn(tmp_path):
+    # The author's own open thread is nobody's to answer: resolving it takes no turn away.
+    routes = serve("alice", {"mr": mr(12), "discussions": [thread("d1", note(1, "alice"), note(2, "bob", T2))]})
+    readiness = GitLabReadiness(reader())
+    for _ in range(3):
+        await readiness.board(tmp_path)
+    assert routes["12/discussions"].call_count == 1 and routes["12"].call_count == 3
+
+
+@pytest.mark.parametrize("source, status, turn, checks", [
+    (HEAD, "failed", True, True), (HEAD, "running", False, True),
+    (OLD, "failed", True, False),  # of an earlier head: the head has none, and GitLab blocks the merge on CI
+])
+@respx.mock
+async def test_board_and_forge_agree_on_a_merged_results_pipeline(tmp_path, source, status, turn, checks):
+    # Its sha is the merge commit GitLab made of the target branch and the MR's head: the head's only while the
+    # commit's second parent is the head.
+    pipeline = {"id": 91, "sha": "d" * 40, "ref": "refs/merge-requests/12/merge", "status": status}
+    serve("alice", {"mr": mr(12, head_pipeline=pipeline, detailed_merge_status="ci_must_pass",
+                             target_branch="develop", source_branch="feature/x")})
+    merge_commit = respx.get(f"{PROJECT}/repository/commits/{'d' * 40}").respond(
+        json={"id": "d" * 40, "parent_ids": ["e" * 40, source]})
+    respx.get(f"{PROJECT}/pipelines/91/jobs").respond(json=[{"name": "test", "status": status}])
+    forge = reader()
+    readiness = GitLabReadiness(forge)
+    for _ in range(2):
+        [row] = (await readiness.board(tmp_path)).prs
+        assert bool(actions(row.turns, "fix_checks")) is turn
+    assert ((await forge.merge_state(12)).checks is not None) is checks
+    assert merge_commit.call_count == 1  # a commit's parents never change: read once
+
+
+@respx.mock
+async def test_board_failed_merged_results_pipeline_is_a_turn_by_itself(tmp_path):
+    # The merge status names another reason, so only the pipeline itself says that the checks failed.
+    for source, turn in ((HEAD, True), (OLD, False)):
+        pipeline = {"id": 91, "sha": "d" * 40, "ref": "refs/merge-requests/12/merge", "status": "failed"}
+        serve("alice", {"mr": mr(12, head_pipeline=pipeline)})
+        respx.get(f"{PROJECT}/repository/commits/{'d' * 40}").respond(
+            json={"id": "d" * 40, "parent_ids": ["e" * 40, source]})
+        [row] = (await GitLabReadiness(reader()).board(tmp_path)).prs
+        assert bool(actions(row.turns, "fix_checks")) is turn
+
+
+@respx.mock
+async def test_board_ignores_a_pipeline_of_an_earlier_head(tmp_path):
+    for status, detail, turn in (("failed", "not_approved", False), ("success", "ci_must_pass", True)):
+        serve("alice", {"mr": mr(12, head_pipeline={"id": 80, "sha": OLD, "status": status},
+                                 detailed_merge_status=detail)})
+        [row] = (await GitLabReadiness(reader()).board(tmp_path)).prs
+        assert bool(actions(row.turns, "fix_checks")) is turn
 
 
 # --- the threads snapshot ---

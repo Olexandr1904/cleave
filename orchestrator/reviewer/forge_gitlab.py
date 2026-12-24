@@ -328,6 +328,24 @@ class GitLabForgeReader:
         its created_at is when the push came in."""
         return await self._all_pages(f"{self._mrs}/{number}/versions")
 
+    async def head_pipeline(self, mr: dict) -> dict | None:
+        """The MR's head pipeline when it ran on the MR's head, else None (GitLab keeps showing one of an earlier
+        head). A merged-results pipeline ran on the merge commit GitLab made of the target branch and the head: it is
+        the head's when that commit's second parent, the source side, is the head. The commit is read once per sha;
+        one GitLab does not have ties the pipeline to no head."""
+        pipeline = mr.get("head_pipeline")
+        if not pipeline or pipeline["sha"] == mr["sha"]:
+            return pipeline or None
+        if pipeline.get("ref") != f"refs/merge-requests/{mr['iid']}/merge":
+            return None
+        sha = pipeline["sha"]
+        if sha not in self._parents:
+            commit = await self._get(f"{self._project}/repository/commits/{sha}", missing_ok=True)
+            if commit is None:
+                return None
+            self._parents[sha] = commit["parent_ids"]
+        return pipeline if self._parents[sha][1:] == [mr["sha"]] else None
+
     async def _approvers(self, number: int) -> list[dict]:
         return [a["user"] for a in (await self._get(f"{self._mrs}/{number}/approvals"))["approved_by"]]
 
@@ -462,9 +480,9 @@ class GitLabForgeReader:
         the head has no pipeline: one of an earlier head is not the head's)."""
         mr = await self.mr(number)
         detail = mr.get("detailed_merge_status") or ""
-        pipeline = mr.get("head_pipeline")
+        pipeline = await self.head_pipeline(mr)
         checks = None
-        if pipeline and pipeline["sha"] == mr["sha"]:
+        if pipeline:
             checks = tuple(_check(job) for job in await self._all_pages(
                 f"{self._project}/pipelines/{pipeline['id']}/jobs"))
         return MergeState(status=_MERGE_STATUS.get(detail, "BLOCKED"), base=mr["target_branch"],
@@ -479,8 +497,8 @@ class GitLabForgeReader:
         mr = await self.mr(number)
         if mr["sha"] != head:
             raise ForgeError("head moved")
-        pipeline = mr.get("head_pipeline")
-        if pipeline and pipeline["sha"] == head:
+        pipeline = await self.head_pipeline(mr)
+        if pipeline:
             if pipeline["status"] not in _FAILED:
                 raise ForgeError("pipeline not failed")
             await self._write("POST", f"{self._project}/pipelines/{pipeline['id']}/retry")

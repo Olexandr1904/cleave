@@ -1127,6 +1127,23 @@ async def test_announce_dashboard_links_nothing_when_the_post_has_no_link(tmp_pa
     assert rig.chat.sent == [(f"🖥 Dashboard: push — {outcome}", rig.at(200))]
 
 
+@pytest.mark.parametrize("forge, landed, link", [
+    ("GitLab", True, " https://x.test/note"),
+    ("GitLab", False, ""),  # nothing landed: no link, nor an earlier post's
+    ("GitHub", True, ""),  # GitHub's announcement stays without one
+])
+async def test_announce_dashboard_links_an_unverified_post_that_landed_in_part(tmp_path, forge, landed, link):
+    rig = address_rig(tmp_path)
+    rig.ctx.forge.name = forge
+    recorded_refreshes(rig)
+    save_post(rig, "p-push", T0, urls=(COMMIT_URL,))
+    items = [{"n": 1, "path": "", "line": None, "title": "", "where": "reply"}]
+    rig.store.save_post(Post("p-this", rig.job.id, SCOPE, N, HEAD, "replies", "unverified", T1.isoformat(),
+                             landed=items if landed else [], urls=["https://x.test/note"]))
+    await rig.replies.announce_dashboard(rig.job.id, ReplyCommand("post_replies", (1, 3)), "unverified")
+    assert rig.chat.sent == [(f"🖥 Dashboard: post replies 1 3 — not verified{link}", rig.at(200))]
+
+
 async def test_announce_dashboard_without_a_message_still_refreshes(tmp_path):
     rig = address_rig(tmp_path)
     refreshed = recorded_refreshes(rig)

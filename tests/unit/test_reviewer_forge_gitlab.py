@@ -703,6 +703,47 @@ async def test_rerun_creates_mr_pipeline(pipeline):
     assert created.call_count == 1 and not branch.called and not retry.called
 
 
+MERGED = "d" * 40  # the merge commit GitLab made of the target branch and the MR's head
+
+
+def merged_results(**fields) -> dict:
+    """A merged-results pipeline of MR 12, as its head_pipeline."""
+    return {"id": 31, "sha": MERGED, "ref": "refs/merge-requests/12/merge", "status": "failed", **fields}
+
+
+@respx.mock
+async def test_merged_results_pipeline_of_the_head_is_the_heads():
+    respx.get(f"{MRS}/12").respond(200, json={**MR, "head_pipeline": merged_results()})
+    commit = respx.get(f"{PROJECT}/repository/commits/{MERGED}").respond(
+        200, json={"id": MERGED, "parent_ids": ["e" * 40, HEAD]})
+    respx.get(f"{PROJECT}/pipelines/31/jobs").respond(200, json=[{"name": "test", "status": "failed"}])
+    retry = respx.post(f"{PROJECT}/pipelines/31/retry").respond(201, json={"id": 31})
+    created = respx.post(f"{MRS}/12/pipelines")
+    forge = reader()
+    assert (await forge.merge_state(12)).checks == (Check("test", "failed", "failed"),)
+    assert await forge.rerun_ci(12, HEAD) == "Retried the failed jobs of pipeline 31."
+    assert retry.call_count == 1 and not created.called and commit.call_count == 1
+
+
+@pytest.mark.parametrize("pipeline, status, answer, reads", [
+    (merged_results(), 200, {"parent_ids": ["e" * 40, "b" * 40]}, True),  # of an earlier head
+    (merged_results(), 200, {"parent_ids": [HEAD, "b" * 40]}, True),  # the head as the target's side: not its MR
+    (merged_results(), 404, {"message": "404 Commit Not Found"}, True),  # nothing ties it to the head
+    (merged_results(ref="refs/merge-requests/12/head"), 200, {"parent_ids": ["e" * 40, HEAD]}, False),
+    (merged_results(ref="feature/x"), 200, {"parent_ids": ["e" * 40, HEAD]}, False),  # not on the merge ref
+])
+@respx.mock
+async def test_merged_results_pipeline_not_of_the_head_is_refused(pipeline, status, answer, reads):
+    respx.get(f"{MRS}/12").respond(200, json={**MR, "head_pipeline": pipeline})
+    commit = respx.get(f"{PROJECT}/repository/commits/{MERGED}").respond(status, json=answer)
+    jobs = respx.get(f"{PROJECT}/pipelines/31/jobs")
+    retry = respx.post(f"{PROJECT}/pipelines/31/retry")
+    respx.post(f"{MRS}/12/pipelines").respond(201, json={"id": 32})
+    assert (await reader().merge_state(12)).checks is None
+    assert await reader().rerun_ci(12, HEAD) == "Started pipeline 32."
+    assert not jobs.called and not retry.called and commit.called is reads
+
+
 @pytest.mark.parametrize("status", [400, 403, 405])
 @respx.mock
 async def test_rerun_falls_back_to_branch_pipeline(status):
