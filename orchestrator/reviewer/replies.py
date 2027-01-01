@@ -405,7 +405,8 @@ class ReviewerReplies:
                 if state in states:
                     post = next((p for p in self._store.posts(job.scope, job.number)
                                  if p.job_id == job_id and p.state in states), None)
-                    if post is not None and post.urls and (post.landed or state in _LINKED):
+                    if post is not None and post.urls and (
+                            post.landed or post.summary_posted or state in _LINKED):
                         url = post.urls[0]
                 note = linked(text, [(outcome, url)]) if url else text
                 if (self._chat is None or not _one_line(text)
