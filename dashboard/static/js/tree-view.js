@@ -29,10 +29,11 @@ export function reviewsOf(repos, node) {
 }
 
 // The toolbar's tabs: each a link to the node in that tab, with the node's count unless 0. `counts`: {tickets,
-// reviews}, tree.js's ticketCounts and reviewCounts.
+// reviews}, tree.js's ticketCounts and reviewCounts. A repo node has a third tab, Settings, which has no count.
 export function tabsHtml(node, tab, counts) {
-  return TABS.map(([view, label]) => {
-    const count = counts[view].get(nodeKey(node));
+  const tabs = node.repo ? [...TABS, ['config', 'Settings']] : TABS;
+  return tabs.map(([view, label]) => {
+    const count = counts[view]?.get(nodeKey(node));
     return `<a class="view-tab" href="${esc(nodeHash(view, node))}" aria-current="${view === tab ? 'page' : 'false'}"
       data-fk="tab:${view}">${label}${count ? ` <span class="tab-count">${count}</span>` : ''}</a>`;
   }).join('');

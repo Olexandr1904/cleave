@@ -18,6 +18,7 @@ import yaml
 
 from config.config_loader import ConfigError, resolve_env_vars
 from config.environment_file import environment_problem
+from config.yaml_edit import error_place, read_yaml
 
 PROJECT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 VALIDATE_TIMEOUT = 15
@@ -104,9 +105,9 @@ def write_project_config(
     project_file = proj_dir / "project.yaml"
 
     try:
-        yaml.safe_load(yaml_content)
+        read_yaml(yaml_content)
     except yaml.YAMLError as e:
-        return {"success": False, "path": str(project_file), "error": str(e)}
+        return {"success": False, "path": str(project_file), "error": f"the YAML does not read{error_place(e)}"}
 
     proj_dir.mkdir(parents=True, exist_ok=True)
     project_file.write_text(yaml_content, encoding="utf-8")
@@ -144,9 +145,9 @@ def write_repo_config(
     repo_file = repos_dir / f"{repo_id}.yaml"
 
     try:
-        yaml.safe_load(yaml_content)
+        read_yaml(yaml_content)
     except yaml.YAMLError as e:
-        return {"success": False, "path": str(repo_file), "error": str(e)}
+        return {"success": False, "path": str(repo_file), "error": f"the YAML does not read{error_place(e)}"}
 
     repos_dir.mkdir(parents=True, exist_ok=True)
     repo_file.write_text(yaml_content, encoding="utf-8")

@@ -2,10 +2,17 @@
 
 import { esc } from './helpers.js';
 import { mountRestart } from './project-wizard.js';
+import { routeOf } from './routes.js';
 
 let baseline = null;
+let renders = 0;   // a newer render makes an older one's answer stale
 
 export async function renderSettings() {
+  // An answer that comes after the operator left Settings (or opened it again) draws nothing, and neither does this
+  // module when it loads after that: a repo's form may be shown by now.
+  const seq = ++renders;
+  const here = () => seq === renders && routeOf(location.hash).view === 'settings';
+  if (!here()) return;
   const content = document.getElementById('content');
   content.innerHTML = '<div class="state-msg">Loading…</div>';
 
@@ -13,6 +20,7 @@ export async function renderSettings() {
     const r = await fetch('/api/settings/model');
     if (!r.ok) throw new Error(`GET failed: ${r.status}`);
     const { model, options } = await r.json();
+    if (!here()) return;
     baseline = model;
 
     const opts = options.map(m =>
@@ -72,7 +80,7 @@ export async function renderSettings() {
       }
     });
   } catch (e) {
-    content.innerHTML = `<div class="state-msg" style="color:#f85149;">Error: ${esc(String(e))}</div>`;
+    if (here()) content.innerHTML = `<div class="state-msg" style="color:#f85149;">Error: ${esc(String(e))}</div>`;
   }
 }
 

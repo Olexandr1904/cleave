@@ -138,3 +138,17 @@ async def test_without_a_config_dir_rescan_reads_nothing(monkeypatch):
     monkeypatch.setattr("orchestrator.projects.load_config", load)
     assert await Projects({}).rescan() == []
     load.assert_not_called()
+
+
+async def test_the_warning_of_a_config_that_does_not_load_shows_no_password(monkeypatch, caplog):
+    monkeypatch.setattr("orchestrator.projects.load_config",
+                        fails_with(ConfigError("'https://u:s3cretPw9@gitlab.example.com' is wrong")))
+    assert await Projects({}, config_dir="x").rescan() == []
+    assert "'https://u:***@gitlab.example.com' is wrong" in caplog.text and "s3cretPw9" not in caplog.text
+
+
+async def test_the_log_of_a_config_that_is_no_yaml_quotes_nothing_of_it(tmp_path, caplog):
+    (tmp_path / "global.yaml").write_text("a: 1\nb: *s3cretPw9\n")
+    assert await Projects({}, config_dir=str(tmp_path)).rescan() == []
+    assert "Rescan: the config does not read as YAML (line 2, column 4)" in caplog.text
+    assert "s3cretPw9" not in caplog.text

@@ -567,6 +567,8 @@ class RepoConfig:
     # serves its tickets. A config built in code has one.
     skill_flow_set: bool = True
     env_refs: dict[str, str] = field(default_factory=dict)
+    # The absolute path of the YAML file the loader read this from; "" for a config built in code.
+    source_file: str = field(default="", init=False)
 
 
 # --- Loaded project with its repos ---

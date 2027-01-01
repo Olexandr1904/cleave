@@ -720,7 +720,9 @@ def main(argv: list[str] | None = None) -> int:
             repo_filter=args.repo,
         )
     except ConfigError as e:
-        print(f"Configuration error: {e}", file=sys.stderr)
+        from config.secret_text import Mask
+
+        print(f"Configuration error: {Mask().text(str(e))}", file=sys.stderr)   # it can quote a value
         return 1
 
     print(f"  Config loaded: logging={global_config.logging.level}")
@@ -1390,6 +1392,8 @@ def main(argv: list[str] | None = None) -> int:
             import uvicorn
 
             from dashboard.daemon_restart import build_restart_routes, supervised
+            from dashboard.repo_settings import RepoSettings
+            from dashboard.repo_settings_api import build_repo_settings_routes
             from dashboard.tree_api import build_tree
             from orchestrator.setup.write import check_config
 
@@ -1410,6 +1414,10 @@ def main(argv: list[str] | None = None) -> int:
                 started_at=started_at,
                 served=lambda: dict(_skill_report),
             )
+            # A repo's Settings tab reads the live projects; a save is checked in a staged copy, as the restart's.
+            repo_settings_routes = build_repo_settings_routes(RepoSettings(
+                lambda: projects, Path(args.config).absolute(), Path(__file__).parent / ".env",
+                Path(__file__).parent, started_at))
             # The sidebar's tree reads the live projects: one hot reload adds shows, its repos not served.
             reviewed_scopes = _reviewed_scopes(reviewer_contexts)
 
@@ -1433,6 +1441,7 @@ def main(argv: list[str] | None = None) -> int:
                 allowed_hosts=global_config.dashboard.allowed_hosts,
                 setup=setup_service,
                 restart_routes=restart_routes,
+                repo_settings_routes=repo_settings_routes,
                 # The layer the replies run their commands through: one Posting for both channels.
                 reviewer_actions=reviewer_actions,
                 reviewer_replies=reviewer_replies,

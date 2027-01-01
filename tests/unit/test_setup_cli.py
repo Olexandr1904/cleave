@@ -10,7 +10,7 @@ import pytest
 import respx
 
 from integrations.config import config_tools
-from integrations.config.setup_cli import main, read_env_value
+from integrations.config.setup_cli import _without, main, read_env_value
 
 GH_REPO = "/repos/acme/app"
 BOTH = "## What this repo owns\nthe app\n\n## Shared base layer\nnone\n"
@@ -346,3 +346,21 @@ def test_the_command_prints_one_json_object(tmp_path, capsys, monkeypatch, calls
     result = json.loads(out)
     assert code == 1 and result["success"] is False and isinstance(result["error"], str)
     assert err == "" and calls == []
+
+
+@pytest.mark.parametrize("value,text,shown", [
+    ("Hush.Example.com", "host hush.example.com is not", "host ${V} is not"),              # urlsplit lower-cases a host
+    ("https://Hush.Example.com:8443/x", "host hush.example.com is not", "host ${V} is not"),
+    ("Hush.Example.com:8443", "host hush.example.com is not", "host ${V} is not"),
+    ("tools/check.py", "tools and tools/check.py", "tools and ${V}"),                        # a path has no host
+    ("abc", "ABC abc", "ABC abc"),
+    ("a.b+c", "a.b+c axb+c", "${V} axb+c"),
+    ("\u0130stanbul-7", "at \u0130stanbul-7.", "at ${V}."),        # its lower case is a character longer
+])
+def test_a_value_is_hidden_in_any_case(value, text, shown):
+    assert _without(text, {"V": value}) == shown
+
+
+def test_the_longest_value_is_hidden_first_and_a_name_is_never_rewritten():
+    assert _without("secretlong secret", {"SECRET": "secret", "B": "secretLONG"}) == "${B} ${SECRET}"
+    assert _without("plain", {}) == "plain"

@@ -16,6 +16,7 @@ import yaml
 
 from config.config_loader import env_var_names
 from config.schemas import CLEAVE_SKILLS
+from config.secret_text import Mask
 from config.url_host import url_host
 from dashboard.env_writer import EnvCollisionError, EnvValueError, append_vars, read_existing_vars, remove_vars
 from dashboard.project_create_payload import shared_forge, telegram_language
@@ -40,7 +41,8 @@ from integrations.config.setup_files import (
 from orchestrator.setup.record import SetupRecord
 
 STAGING = ".setup-staging"
-_NOT_COPIED = (STAGING, ".backups")
+SETTINGS_STAGING = ".settings-staging"   # the repo Settings tab's (dashboard/repo_settings.py)
+_NOT_COPIED = (STAGING, ".backups", SETTINGS_STAGING)
 _GLOBAL_BOT_TOKEN = "TELEGRAM_BOT_TOKEN"
 
 
@@ -57,7 +59,8 @@ class WriteFailed(Exception):
 
 async def check_config(config_dir: Path, env_path: Path, *, repo_root: Path) -> dict:
     """`setup_cli check-config` on the config directory, as a subprocess with the daemon's own environment; the JSON
-    object of its last output line."""
+    object of its last output line, its error masked: the loader quotes a value it refuses, which can hold a URL's
+    password or a token written in the YAML itself."""
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "integrations.config.setup_cli", "check-config", "--config", str(config_dir),
         "--env-file", str(env_path), cwd=repo_root,
@@ -75,6 +78,8 @@ async def check_config(config_dir: Path, env_path: Path, *, repo_root: Path) -> 
         result = None
     if not isinstance(result, dict):
         return {"success": False, "error": "the config check printed no result"}
+    if isinstance(result.get("error"), str):
+        result["error"] = Mask().text(result["error"])
     return result
 
 
