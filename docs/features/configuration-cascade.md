@@ -60,7 +60,7 @@
 
 ## Repo-level edits from the dashboard (2026-12-18)
 
-A repo's own YAML can be edited from its Settings tab on the dashboard ([Repo settings](../dashboard.md#repo-settings)). The page changes only the repo's file, never `project.yaml` or `global.yaml`, so the cascade above is untouched. The daemon loads the YAML once at start: a saved YAML change takes effect after a restart, which the page offers. The companion files (`<repo>.review.md`, `<repo>.address.md`, `<repo>.environment.md`) are read at each job, so their edits apply from the next job. Privileged keys need a confirmation and are logged; a secret stays a `${VAR}` reference; and the strict line-preserving editor refuses what it cannot edit exactly (`edit this key in the file by hand`).
+A repo's own YAML can be edited from its Settings tab on the dashboard ([Repo settings](../dashboard.md#repo-settings)). The page changes only the repo's file, never `project.yaml` or `global.yaml`, so the cascade above is untouched. The daemon loads the YAML once at start: a saved YAML change takes effect after a restart, which the page offers. The companion files (`<repo>.review.md`, `<repo>.address.md`, `<repo>.environment.md`) are read at each job, so an edit of one the running daemon already names applies from the next job; one the YAML newly names needs the restart too, since its name is a YAML change. Privileged keys need a confirmation and are logged; a secret stays a `${VAR}` reference; and the strict line-preserving editor refuses what it cannot edit exactly (`edit this key in the file by hand`).
 
 ## Organization-level `vcs` and `ci` (2026-12-10)
 

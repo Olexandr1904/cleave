@@ -145,7 +145,10 @@ The repo is found in the live config (`projects`); its YAML path comes from a ne
   `${NAME}` reference is sent as `{"masked": true}`, never the literal (anti-goal: secrets in the browser).
 - `effective` — for each path the file does **not** set, the value the running daemon uses (from the live
   `RepoConfig`), so the page can say "default: 300" or "from the organization: gitlab". Never for `secret` fields;
-  for those, `env_refs` gives the variable name only.
+  for those, `env_refs` gives the variable name only. A value the loader read from the environment is left out, and
+  so is one it derived from such a value: `derived_refs` gives the variable's name for each (`vcs.default_branch` from
+  a `${NAME}` in `vcs.github.default_branch`, `reviewer.base_branch` from that, `tracker_label` from
+  `jira_repo_label`, what an omitted key takes from a `${NAME}` `vcs.provider`, the organization's `defaults`).
 - `organization` — the paths of `effective` whose running value is the one the organization's `project.yaml` sets
   (a key of its `vcs` or `ci` block, or its `git.cleave_attribution`). Every other value of `effective` is a default:
   the key's own, its forge's, global.yaml's, or one the loader derives from another key of the same file
@@ -154,12 +157,13 @@ The repo is found in the live config (`projects`); its YAML path comes from a ne
   redacted as §5.7 says. A key that is not a string, or that holds a `.` (a flat `reviewer.enabled: true`), is
   unknown too, at any depth: the loader never reads it as nested keys, and no dotted path names it. It is sent with
   `by_hand: true` and shown read-only under Other keys, with no Remove: "edit this key in the file by hand".
-- `companions` — `review`, `address`, `environment`: each `{name, exists, text}`, the text with LF line ends (as a
-  textarea holds it). The name is the one the YAML sets (`reviewer.process.doc_file`, `address_doc_file`,
+- `companions` — `review`, `address`, `environment`: each `{name, exists, text, live}`, the text with LF line ends (as
+  a textarea holds it), `live` whether the running config names the file (§5.9). The name is the one the YAML sets (`reviewer.process.doc_file`, `address_doc_file`,
   `skill_flow.environment_file`) or, when unset, the conventional `<stem>.review.md` / `<stem>.address.md` /
   `<stem>.environment.md` beside the YAML. A companion that is not UTF-8 text is never read or written: it is sent
   as `{name, exists: false, text: "", refused: "not UTF-8 text"}` and shown with its reason and no editor, as an
-  unsafe name or a link is.
+  unsafe name or a link is. So is one that holds a password or a token (§5.7): shown masked, a save would write the
+  mask.
 - `templates` — the starting texts for the three companions (**call**, builder check 3):
   - review and address: two new forge-neutral templates, `config/companion_templates/review.md` and
     `address.md`, derived from `config-live.example/.../example-repo.review.md` and `.address.md` with the
@@ -167,7 +171,8 @@ The repo is found in the live config (`projects`); its YAML path comes from a ne
     `{repo}` (owner/repo or the GitLab project path), `{host}` (github.com or the GitLab host) — and one
     `<<FILL: …>>` mark where the team's own review rules go. The server fills the three fill-ins before sending.
     Reason: the example files name a GitLab repo and host, which a document saved unchanged would hand to the
-    unattended reviewer. Cost if wrong: two short template files to maintain beside the examples.
+    unattended reviewer. A fill-in the config reads from the environment, or that would hold a piece of a URL's
+    credentials, is a `<<FILL: …>>` mark instead. Cost if wrong: two short template files to maintain beside the examples.
   - environment: the skill's template `plugins/cleave/skills/fix-this/environment.example.md` as it is, with its
     `<<FILL: …>>` marks (not the repo root's `environment.template`, which is the `.env` template). The page says
     the marks must be replaced; the loader refuses a file with marks while a skill is Cleave's, so a save fails
@@ -199,9 +204,10 @@ Steps (both routes; the PUT continues to 7–9):
 3. Per change: an `unset` must find its key in the file (a path the file does not hold, a flat dotted key included,
    is a problem at that path, not a silent no-op); the path is in the catalogue (an `unknown` path may only be
    `unset`); the value has the field's type
-   (`yaml` values arrive as text and must parse to the dataclass's shape); a `secret` field takes `""` or exactly
+   (`yaml` values arrive as text and must parse to the dataclass's shape; an alias of a value it is inside, or aliases
+   that stand for more than 20,000 values, are refused before the value is built); a `secret` field takes `""` or exactly
    `${NAME}`; any other field refuses `${` in a string value or list item (for `yaml` values: in any parsed string, so a
-   comment never trips it) unless the field is `env_ref` or `privileged` (the wizard's rule — `$` would be
+   comment never trips it) unless the field is `env_ref` or `privileged`, a push guard (§5.8) excepted (the wizard's rule — `$` would be
    env-substituted at load, pulling a secret into a shown place; a privileged field is confirmed by the operator and
    logged, and its commands run without a shell, so `${HOME}/tool` is the only way to use an environment value); `enum` values are in `choices`; `ignored` paths may only be `unset`.
 4. Apply with `config/yaml_edit.apply_changes(text, changes)` (§5.5).
@@ -220,14 +226,16 @@ Steps (both routes; the PUT continues to 7–9):
    settings staging dir itself), write the candidate YAML and companion files into it, run `check_config(staging,
    env_path, repo_root=…)` from `orchestrator/setup/write.py`. A copy that fails (a symbolic link that loops, a
    file that cannot be read) is a general `problems` entry. A check failure becomes a `problems` entry, mapped to a
-   catalogue path when `field` names one, else general; the message passes through as the loader wrote it (it is
-   already free of secret values: `setup_cli._without`). The diff is a unified diff of old → new for the YAML and
+   catalogue path when `field` names one, else general; the message is the loader's, with each environment value it
+   read written as `${NAME}`, in any case and as a URL's host (`setup_cli._without`), then masked (§5.7). The diff is a unified diff of old → new for the YAML and
    each companion file, redacted as §5.7 says.
 7. (PUT) Under one `asyncio.Lock` per config dir: re-check the version (409 if the YAML or a companion it shows
-   changed during the check);
+   changed during the check) and that no file the save creates has appeared since the plan (409, `stale: true`);
    back up each live file that will change to `<config>/.backups/repo-settings/<UTC yyyymmddTHHMMSSZ>/<relative
-   path>`; write companion files first, then the YAML, each atomically (temp file beside + `os.replace`, keep mode,
-   as `telegram_language._write_atomic`).
+   path>` (directories 0700, each copy with its file's mode); write companion files first, then the YAML, each
+   atomically (temp file beside + fsync + `os.replace` + fsync of the directory, keep mode, as
+   `telegram_language._write_atomic`). After the last write keep the newest 50 of these backup folders: only a folder
+   named as the stamp is deleted, never through a link, and a failure is logged and does not fail the save.
 8. (PUT) Log one INFO line: `repo settings saved: <org>/<repo> by <client ip>: set a.b, c.d; unset e.f; files
    review` — paths only, never values; WARNING level when the set holds a privileged path.
 9. (PUT) Respond with the new version.
@@ -258,7 +266,8 @@ Steps (both routes; the PUT continues to 7–9):
     sequence that must grow, an alias, an anchor or a merge key (`<<`); a duplicate key on the path; a
     multi-document file.
 - **Guard 1, content** (as `telegram_language._check`): `yaml.safe_load(new)` equals `yaml.safe_load(old)` with
-  exactly the change set applied.
+  exactly the change set applied. Both are the files as they are on disk, so a file with no final newline is refused
+  when an append would give, or an edit would take, a block scalar's own.
 - **Guard 2, layout:** a line diff of old → new (`difflib.SequenceMatcher` over lines) may replace or delete only
   lines inside the spans of the changed entries, and may insert only at their insertion points. Every other line is
   byte-identical.
@@ -270,7 +279,8 @@ Steps (both routes; the PUT continues to 7–9):
   default or the organization's value applies.
 - `int`: a number input. `str`: a text input. `enum`: a select of `choices` plus *not set*.
 - `lines` and `argv`: a textarea, one item per line (`argv` also shows the command joined with shell quoting, read
-  only, so the operator sees what will run).
+  only, so the operator sees what will run). An `argv` keeps every operand, an empty one too; a trailing newline adds
+  none unless the file's command ends with an empty operand; an operand that runs over lines is edited by hand.
 - `yaml`: a textarea holding the YAML of that subtree only; parsed on the server.
 - Each field row shows: the label and dotted path, the editor, a state chip (*set here* / *default X* / *from the
   organization X*, the last only for a path `organization` names, §5.3), badges (*secret*, *runs on the host*, *file*, *obsolete*, *ignored here*), its `help` line, and
@@ -290,11 +300,14 @@ logs or responses. `git.clone_url` is `env_ref` (it may embed `${GITHUB_TOKEN}`)
 **Redaction** (one function, `redact_yaml_text(text) -> str`, applied to every YAML text the API returns: `unknown`
 snippets, the diff's lines, `yaml` field values):
 - A line whose key reads as a secret (`token`, `password`, `secret`, `api_key`, `bot_token`, `apikey`, and also
-  `api_token`, `passwd`, `pat`, `credential`, `credentials`, `private_key`, `secret_key`, `ssh_key`, `access_key`;
+  `api_token`, `passwd`, `passphrase`, `pat`, `credential`, `credentials`, `private_key`, `secret_key`, `ssh_key`,
+  `access_key`, `authorization`, the plurals `tokens`, `secrets`, `passwords`, `api_keys`, but no count of tokens
+  (`max_total_tokens`, or any name ending in `tokens` whose value is a plain number);
   alone or ending a longer name; camelCase split; case insensitive) and whose value is not a `${NAME}` reference
   shows `<key>: «hidden»`. Each further line of the value, up to the closing quote of a quoted value or the closing
   bracket of a flow collection wrapped over lines, shows as its indent and `«hidden»` (in a commented-out value,
-  its indent, its `#` and the blanks after it, then `«hidden»`): the redacted text keeps the file's line count, so
+  its indent, its `#` and the blanks after it, then `«hidden»`; a line right after an empty or a block value that has
+  more `#`s than the key's is a line of the value too): the redacted text keeps the file's line count, so
   a diff's line numbers are the file's. After an explicit key (`? token`), the `:` line that follows shows
   `: «hidden»`. `SECRET_NAMES` and the catalogue's `secret` fields are unchanged by this wider list.
 - The password part of a URL's user info shows as `***` (`https://user:***@host/…`), so a literal credential in
@@ -312,7 +325,29 @@ snippets, the diff's lines, `yaml` field values):
   check; any other error fails closed. The check reads the text as written, so an escape, a quote style, a number or
   a tag hides nothing from it, and it runs in linear time.
 
-The `values` entry for `git.clone_url` is redacted the same way.
+**One mask for everything sent** (`config/secret_text.py`, `Mask`): `values`, `effective`, YAML texts (after the
+function above), the diff, the privileged list, problems, errors and the log line all go through it. It hides:
+- **The file's literals**: each value under a secret key, collected once per file, so that one reused through an
+  anchor (`token: &gh …`, `*gh` elsewhere) shows nowhere. A whole value is compared at any length; inside a longer
+  text only a literal of 8 characters or more is replaced, so that a short one blanks no ordinary word.
+- **A URL's credentials**, as above.
+- **Token shapes**: GitHub, GitLab, Slack, a Telegram bot, Atlassian, AWS, Anthropic and OpenAI, a JWT, a PEM private
+  key. No entropy guess: a commit SHA, a UUID and a path stay.
+- **`<secret name>=<value>` and `<secret name>: <value>`** in a comment, a command, a header or a URL's query, with
+  Markdown's backticks or `*` around the name or the value too, and a label of several words (`**GitHub token:**`,
+  `API key:`). A `${NAME}`, `$NAME`, `$1`, `${{ … }}` or
+  `<placeholder>` value stays. After a colon with no blank and no quote only a value of 8 characters or more with a
+  digit is hidden: a Gradle task, an npm script and an image are written so (`:design-tokens:test`), and a changed
+  command must be readable in the privileged list.
+- **`--<secret name> <value>`**, in a text and as the next item of a list (taken as one of the file's literals), unless
+  the value starts with `-`, is a `key=value` or is a reference.
+
+A mask is never written: a field shown masked is in no change set until it is edited, and a value or a companion text
+that holds `«hidden»` is refused. A companion file is not masked but refused whole (§5.3) when it holds any of these; in
+a document `<secret name>: <value>` and `--<secret name> <value>` count only for a value of 8 characters or more with a
+digit, so prose that mentions a "token:" is no secret, and neither is code (`token = prefs.token`). A file a change set
+only names, and writes nothing to, is not refused for it. A YAML error is told by its line and column, never in
+PyYAML's words, which quote the text. All of it runs in linear time: a value is judged by its first 512 characters.
 
 ### 5.8 Privileged keys
 
@@ -321,9 +356,15 @@ The `values` entry for `git.clone_url` is redacted the same way.
 `.dry_run_flag`, `.confirm_flag`; `reviewer.process.prepare_steps`, `.helper_scripts`; `linting.run_command`,
 `testing.run_command`, `build.check_command`; every `helpers.*`; `skill_flow.gates`, `skill_flow.build_env`;
 `git.clone_url`; `vcs.github.owner`, `vcs.github.repo`, `vcs.gitlab.url`, `vcs.gitlab.project_id`; every `secret`
-field (switching a reference reads another secret).
+field (switching a reference reads another secret). So is each key that guards a push: `vcs.default_branch`,
+`vcs.github.default_branch`, `vcs.gitlab.default_branch`, `reviewer.base_branch`, `reviewer.process.address_protected`,
+`reviewer.process.lint_paths`, `skill_flow.base_rules` (a rule names the branch that is pushed); these still refuse `${` (§5.4 step 3). Two tests pin the privileged and the other keys, so
+a new key of the schema needs a decision.
 
-- The preview lists privileged changes in a separate, highlighted block with old → new.
+- The preview lists privileged changes in a separate, highlighted block with old → new. When both values hold hidden
+  parts (§5.7) and these differ, the change carries `hidden_change: true`, the block says "The hidden part changes."
+  under it, and the diff ends with `<path>: The hidden part changes.`, whatever else the change set holds: two values
+  that read the same are no proof of no change. The hidden parts are never sent.
 - Save stays disabled until the operator ticks "I have checked the commands and hosts above"; the server refuses a
   change set holding a privileged path without `confirm_privileged: true` (409).
 - The save is logged at WARNING (§5.4 step 8).
@@ -339,8 +380,8 @@ field (switching a reference reads another secret).
   already reused by `settings.js`, over the existing `POST /api/daemon/restart` and `GET /api/daemon/started`. The
   same banner shows on load when `changed_since_start` is true.
 - **Only a companion file changed, and the YAML already names it.** The page says: "Saved. Applies from the next
-  job; no restart needed." A companion that a YAML change in the same save newly names waits for the restart with
-  the rest of that change.
+  job; no restart needed." A companion that a YAML change newly names, in the same save or an earlier one, waits for
+  the restart with the rest of that change; the line under each file says which holds (`live`, §5.3).
 - **Repo disabled.** Turning `repo.enabled` off shows a warning: after the restart the repo leaves the dashboard,
   and turning it back on needs the YAML.
 - **Auto-refresh.** The Settings tab stops the dashboard's auto-refresh while it is shown (as the global Settings
