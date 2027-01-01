@@ -119,6 +119,39 @@ def test_gitlab_refusal_text_says_what_blocks_the_merge(changes, text):
         assert refusal_text(state(**changes), 7) == text
 
 
+_UNLISTED = ("GitLab refused the merge: the pipeline of aaaaaaaaa failed or was canceled, though no job GitLab lists"
+             " did (a trigger job, which it does not list, may have): ")
+
+
+@pytest.mark.parametrize("changes", [
+    {"detail": "ci_must_pass"},
+    {"detail": "ci_must_pass", "checks": ()},  # it ran: not "no pipeline ran"
+    {"detail": "ci_must_pass", "checks": (Check("deploy", "pending", "manual"),)},  # no job still runs
+    {"detail": "ci_must_pass", "pipeline": "canceled"},
+])
+def test_gitlab_refusal_text_says_the_pipeline_failed_in_a_job_not_listed(changes):
+    refused = state(**{"pipeline": "failed", **changes})
+    with forge_texts("GitLab"):
+        assert refusal_text(refused, 7, rerun=True) == _UNLISTED + "Re-run CI on its card starts a new one."
+        assert refusal_text(refused, 7, rerun=False) == _UNLISTED + "see !7 on GitLab."
+
+
+def test_gitlab_refusal_text_leaves_the_failed_pipeline_out_where_gitlab_names_another_reason():
+    with forge_texts("GitLab"):
+        assert refusal_text(state(checks=(), detail="requested_changes", pipeline="failed"), 7, rerun=True) == (
+            "GitLab refused the merge: a rule of develop blocks it, though no check on aaaaaaaaa runs or failed: see !7"
+            " on GitLab.")
+
+
+@pytest.mark.parametrize("checks, text", [
+    ((Check("test", "failed", "failed"),), "checks failed on aaaaaaaaa: test (failed)."),
+    ((Check("test", "pending", "running"),), "checks still run on aaaaaaaaa: test (running). Merge once they pass."),
+])
+def test_gitlab_refusal_text_names_a_listed_job_first(checks, text):
+    with forge_texts("GitLab"):
+        assert refusal_text(state(checks=checks, pipeline="failed"), 7) == f"GitLab refused the merge: {text}"
+
+
 def test_the_gitlab_no_pipeline_text_names_re_run_ci_only_where_the_card_offers_it():
     with forge_texts("GitLab"):
         assert refusal_text(state(checks=None, detail="ci_must_pass"), 7, rerun=False) == (
@@ -135,6 +168,21 @@ def test_the_gitlab_no_pipeline_text_names_re_run_ci_only_where_the_card_offers_
     ({"checks": None, "detail": "checking"}, False),
     ({}, False),  # it passed
     ({"checks": (Check("test", "pending", "running"),)}, False),
+    # The pipeline failed by a job GitLab does not list (a trigger job): every listed one passed.
+    ({"checks": (Check("lint", "passed", "success"),), "pipeline": "failed"}, True),
+    ({"checks": (Check("lint", "passed", "success"),), "pipeline": "canceled"}, True),
+    ({"checks": (Check("lint", "passed", "success"),), "pipeline": "success"}, False),
+    ({"checks": (Check("lint", "passed", "success"),), "pipeline": "running"}, False),
+    ({"checks": (Check("lint", "passed", "success"),), "pipeline": "failed", "head_sha": "b" * 40}, False),
+    ({"checks": (Check("lint", "passed", "success"),), "pipeline": "failed", "cross_repo": True}, False),
+    ({"checks": (), "pipeline": "failed"}, True),  # a pipeline of trigger jobs alone: none is listed
+    ({"checks": (), "pipeline": "canceled"}, True),
+    ({"checks": ()}, False),  # no status: only while GitLab waits for a pipeline
+    # A listed job waits or runs: the pipeline runs again, its failed status is an old one.
+    *[({"checks": (Check("test", "pending", word), Check("lint", *other)), "pipeline": "failed"}, False)
+      for word in ("created", "pending", "running", "waiting for resource")
+      for other in (("passed", "success"), ("failed", "failed"))],
+    ({"checks": (Check("deploy", "pending", "manual"),), "pipeline": "failed"}, True),
     ({"checks": None, "detail": "ci_must_pass", "head_sha": "b" * 40}, False),  # another head than the board's
     ({"checks": None, "detail": "ci_must_pass", "cross_repo": True}, False),  # a fork's MR
 ])

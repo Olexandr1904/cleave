@@ -8,6 +8,7 @@ import respx
 
 from integrations.gitlab.gitlab_adapter import GitLabAdapter
 from orchestrator.reviewer.forge_gitlab import GitLabForgeReader
+from orchestrator.reviewer.merge_block import pipeline_to_rerun
 from orchestrator.reviewer.models import SnapshotPR, Turn
 from orchestrator.reviewer.readiness import parse_threads_snapshot
 from orchestrator.reviewer.readiness_gitlab import GitLabReadiness, involves, thread_entry, turns_for
@@ -434,6 +435,22 @@ async def test_board_and_forge_agree_on_a_merged_results_pipeline(tmp_path, sour
         assert bool(actions(row.turns, "fix_checks")) is turn
     assert ((await forge.merge_state(12)).checks is not None) is checks
     assert merge_commit.call_count == 1  # a commit's parents never change: read once
+
+
+@respx.mock
+async def test_board_and_forge_agree_on_a_pipeline_failed_by_a_trigger_job(tmp_path):
+    # GitLab's jobs list leaves the failed trigger job out: the pipeline's own status says it failed.
+    pipeline = {"id": 91, "sha": "d" * 40, "ref": "refs/merge-requests/12/merge", "status": "failed"}
+    serve("alice", {"mr": mr(12, head_pipeline=pipeline, target_branch="develop", source_branch="feature/x")})
+    respx.get(f"{PROJECT}/repository/commits/{'d' * 40}").respond(
+        json={"id": "d" * 40, "parent_ids": ["e" * 40, HEAD]})
+    respx.get(f"{PROJECT}/pipelines/91/jobs").respond(json=[{"name": "build", "status": "success"}])
+    respx.post(f"{MRS}/12/pipelines").respond(201, json={"id": 92})
+    forge = reader()
+    [row] = (await GitLabReadiness(forge).board(tmp_path)).prs
+    assert actions(row.turns, "fix_checks") == [Turn("alice", "fix_checks")]
+    assert pipeline_to_rerun(await forge.merge_state(12), HEAD)
+    assert await forge.rerun_ci(12, HEAD) == "Started pipeline 92."
 
 
 @respx.mock

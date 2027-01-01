@@ -21,6 +21,7 @@ from orchestrator.reviewer.forge import (
     forge_write,
     normal_body,
 )
+from orchestrator.reviewer.merge_block import runs_again
 from orchestrator.reviewer.models import (
     Check,
     DryRunPlan,
@@ -477,23 +478,28 @@ class GitLabForgeReader:
     async def merge_state(self, number: int) -> MergeState:
         """What GitLab says of merging the MR: its detailed_merge_status mapped onto GitHub's merge states (kept as
         `detail`), a review required while it is not approved, and the checks of its head pipeline's jobs (None when
-        the head has no pipeline: one of an earlier head is not the head's)."""
+        the head has no pipeline: one of an earlier head is not the head's) and that pipeline's own status."""
         mr = await self.mr(number)
         detail = mr.get("detailed_merge_status") or ""
         pipeline = await self.head_pipeline(mr)
-        checks = None
-        if pipeline:
-            checks = tuple(_check(job) for job in await self._all_pages(
-                f"{self._project}/pipelines/{pipeline['id']}/jobs"))
+        checks = await self._pipeline_checks(pipeline) if pipeline else None
         return MergeState(status=_MERGE_STATUS.get(detail, "BLOCKED"), base=mr["target_branch"],
                           head_ref=mr["source_branch"], head_sha=mr["sha"], cross_repo=not _same_project(mr),
-                          review="REVIEW_REQUIRED" if detail == "not_approved" else "", checks=checks, detail=detail)
+                          review="REVIEW_REQUIRED" if detail == "not_approved" else "", checks=checks, detail=detail,
+                          pipeline=pipeline["status"] if pipeline else "")
+
+    async def _pipeline_checks(self, pipeline: dict) -> tuple[Check, ...]:
+        """The pipeline's jobs as checks. GitLab leaves some out of the list, such as its trigger jobs."""
+        return tuple(_check(job) for job in await self._all_pages(
+            f"{self._project}/pipelines/{pipeline['id']}/jobs"))
 
     async def rerun_ci(self, number: int, head: str) -> str:
         """Start the MR's CI again at `head`, in words: retry the failed (or canceled) jobs of its head pipeline, or
-        create a pipeline where its head has none: an MR pipeline, or one of its branch on a project that refuses
-        that (400, 403, 405). ForgeError("head moved") when the MR's head is not `head`, ForgeError("pipeline not
-        failed") when its head pipeline neither failed nor was canceled; each write as _write's."""
+        create a pipeline where its head has none, or one that no listed job failed (a job GitLab does not list,
+        such as a trigger job, did, which its retry does not run again): an MR pipeline, or one of its branch on a
+        project that refuses that (400, 403, 405), unless the head has an MR pipeline, which GitLab would keep as the
+        head's. ForgeError("head moved") when the MR's head is not `head`, ForgeError("pipeline not failed") when its
+        head pipeline neither failed nor was canceled, or a listed job of it runs again; each write as _write's."""
         mr = await self.mr(number)
         if mr["sha"] != head:
             raise ForgeError("head moved")
@@ -501,12 +507,17 @@ class GitLabForgeReader:
         if pipeline:
             if pipeline["status"] not in _FAILED:
                 raise ForgeError("pipeline not failed")
-            await self._write("POST", f"{self._project}/pipelines/{pipeline['id']}/retry")
-            return f"Retried the failed jobs of pipeline {pipeline['id']}."
+            checks = await self._pipeline_checks(pipeline)
+            if runs_again(checks):  # retried meanwhile: the status is an old one
+                raise ForgeError("pipeline not failed")
+            if any(check.state == "failed" for check in checks):
+                await self._write("POST", f"{self._project}/pipelines/{pipeline['id']}/retry")
+                return f"Retried the failed jobs of pipeline {pipeline['id']}."
         try:
             started = await self._write("POST", f"{self._mrs}/{number}/pipelines")
         except ForgeError as e:
-            if e.status not in _NO_MR_PIPELINE:
+            of_mr = pipeline is not None and (pipeline.get("ref") or "").startswith("refs/merge-requests/")
+            if e.status not in _NO_MR_PIPELINE or of_mr:
                 raise
             started = await self._write("POST", f"{self._project}/pipeline", params={"ref": mr["source_branch"]})
         pipeline_id = started.get("id")

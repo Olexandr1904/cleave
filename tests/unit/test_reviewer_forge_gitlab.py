@@ -11,6 +11,7 @@ import respx
 from integrations.gitlab.gitlab_adapter import GitLabAdapter
 from orchestrator.reviewer.forge import ForgeError, ReviewCheck, ReviewersAsked, ReviewersRemoved
 from orchestrator.reviewer.forge_gitlab import GitLabForgeReader
+from orchestrator.reviewer.merge_block import pipeline_to_rerun
 from orchestrator.reviewer.models import Check, DryRunPlan, ForgeReview, MergeState, PRComments
 
 API = "https://gitlab.example.com/api/v4"
@@ -686,6 +687,7 @@ async def test_merge_state_without_a_pipeline_of_the_head_has_no_checks(pipeline
 @respx.mock
 async def test_rerun_retries_failed_pipeline(status):
     respx.get(f"{MRS}/12").respond(200, json={**MR, "head_pipeline": {"id": 31, "sha": HEAD, "status": status}})
+    respx.get(f"{PROJECT}/pipelines/31/jobs").respond(200, json=[{"name": "test", "status": status}])
     retry = respx.post(f"{PROJECT}/pipelines/31/retry").respond(201, json={"id": 31, "status": "pending"})
     created = respx.post(f"{MRS}/12/pipelines")
     assert await reader().rerun_ci(12, HEAD) == "Retried the failed jobs of pipeline 31."
@@ -701,6 +703,61 @@ async def test_rerun_creates_mr_pipeline(pipeline):
     retry = respx.post(path__regex=r"/retry$")
     assert await reader().rerun_ci(12, HEAD) == "Started pipeline 32."
     assert created.call_count == 1 and not branch.called and not retry.called
+
+
+@pytest.mark.parametrize("jobs", [
+    [{"name": "build", "status": "success"}],
+    [{"name": "build", "status": "success"}, {"name": "lint", "status": "failed", "allow_failure": True}],
+    [],  # the pipeline has only trigger jobs
+])
+@pytest.mark.parametrize("status", ["failed", "canceled"])
+@respx.mock
+async def test_pipeline_failed_by_a_job_gitlab_does_not_list_is_started_anew(status, jobs):
+    # A trigger job failed: GitLab's jobs list leaves it out, and its retry of the pipeline does not run it again.
+    respx.get(f"{MRS}/12").respond(200, json={**MR, "detailed_merge_status": "ci_must_pass", "head_pipeline": {
+        "id": 31, "sha": HEAD, "status": status}})
+    respx.get(f"{PROJECT}/pipelines/31/jobs").respond(200, json=jobs)
+    retry = respx.post(f"{PROJECT}/pipelines/31/retry")
+    respx.post(f"{MRS}/12/pipelines").respond(201, json={"id": 32})
+    state = await reader().merge_state(12)
+    assert state.pipeline == status and all(check.state == "passed" for check in state.checks)
+    assert pipeline_to_rerun(state, HEAD)
+    assert await reader().rerun_ci(12, HEAD) == "Started pipeline 32."
+    assert not retry.called
+
+
+@pytest.mark.parametrize("other", ["success", "failed"])
+@pytest.mark.parametrize("word", ["created", "pending", "running", "waiting_for_resource"])
+@respx.mock
+async def test_rerun_refuses_a_pipeline_whose_job_runs_again(word, other):
+    # Its failed status is an old one: the job was retried on GitLab meanwhile.
+    respx.get(f"{MRS}/12").respond(200, json={**MR, "head_pipeline": {"id": 31, "sha": HEAD, "status": "failed"}})
+    respx.get(f"{PROJECT}/pipelines/31/jobs").respond(200, json=[
+        {"name": "test", "status": word}, {"name": "lint", "status": other}])
+    writes = respx.post(path__startswith="/api/v4")
+    with pytest.raises(ForgeError, match="^pipeline not failed$"):
+        await reader().rerun_ci(12, HEAD)
+    assert not writes.called
+
+
+@pytest.mark.parametrize("ref, branch_started", [
+    ("refs/merge-requests/12/head", False),  # GitLab keeps it the head's over any branch pipeline
+    ("feature/x", True),
+])
+@respx.mock
+async def test_rerun_starts_a_branch_pipeline_only_beside_no_mr_pipeline(ref, branch_started):
+    respx.get(f"{MRS}/12").respond(200, json={**MR, "head_pipeline": {
+        "id": 31, "sha": HEAD, "status": "failed", "ref": ref}})
+    respx.get(f"{PROJECT}/pipelines/31/jobs").respond(200, json=[
+        {"name": "build", "status": "success"}, {"name": "deploy", "status": "manual"}])
+    respx.post(f"{MRS}/12/pipelines").respond(400, json={"message": "tok"})
+    branch = respx.post(f"{PROJECT}/pipeline").respond(201, json={"id": 33})
+    if branch_started:
+        assert await reader().rerun_ci(12, HEAD) == "Started pipeline 33."
+    else:
+        with pytest.raises(ForgeError, match="^GitLab 400$"):
+            await reader().rerun_ci(12, HEAD)
+    assert branch.called is branch_started
 
 
 MERGED = "d" * 40  # the merge commit GitLab made of the target branch and the MR's head
