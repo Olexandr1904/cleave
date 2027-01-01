@@ -7,8 +7,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
+import yaml
+
 from config.config_loader import ConfigError, load_config
 from config.schemas import LoadedProject, RepoConfig
+from config.secret_text import Mask
+from config.yaml_edit import error_place
 from integrations.base.tracker import TrackerInterface
 from integrations.base.vcs import VCSInterface
 
@@ -55,7 +59,10 @@ class Projects:
         try:
             _, loaded = load_config(self._config_dir)
         except ConfigError as exc:
-            logger.warning("Rescan: load_config failed: %s", exc)
+            logger.warning("Rescan: load_config failed: %s", Mask().text(str(exc)))   # it can quote a value
+            return []
+        except yaml.YAMLError as exc:
+            logger.warning("Rescan: the config does not read as YAML%s", error_place(exc))
             return []
         except Exception:
             logger.exception("Rescan: unexpected error reading %s", self._config_dir)

@@ -720,7 +720,9 @@ def main(argv: list[str] | None = None) -> int:
             repo_filter=args.repo,
         )
     except ConfigError as e:
-        print(f"Configuration error: {e}", file=sys.stderr)
+        from config.secret_text import Mask
+
+        print(f"Configuration error: {Mask().text(str(e))}", file=sys.stderr)   # it can quote a value
         return 1
 
     print(f"  Config loaded: logging={global_config.logging.level}")

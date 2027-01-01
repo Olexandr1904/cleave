@@ -167,3 +167,11 @@ def test_put_refuses_a_cross_site_request(config):
     assert r.status_code == 403
     assert projects["acme"].config.telegram.language == ""
 
+
+
+@pytest.mark.parametrize("bad,place", [("x: *s3cretPw9\n", " (line 3, column 4)"), ("x: !!int s3cretPw9\n", "")])
+def test_a_file_that_does_not_read_is_refused_without_its_text(tmp_path, bad, place):
+    path = _write(tmp_path / "project.yaml", "telegram:\n  language: en\n" + bad)
+    with pytest.raises(YamlEditError) as refused:
+        set_yaml_language(path, "uk")
+    assert str(refused.value) == f"the file does not read as YAML after the edit{place}"

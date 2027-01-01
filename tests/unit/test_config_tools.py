@@ -740,3 +740,9 @@ def test_a_second_overwrite_on_one_day_keeps_both_copies(tmp_path):
     assert result["backup"] == str(second)
     assert first.read_text() == BOTH and second.read_text() == BOTH + "second\n"
     assert path.read_text() == BOTH + "third\n"
+
+
+@pytest.mark.parametrize("bad,place", [("a: 1\nb: *s3cretPw9\n", " (line 2, column 4)"), ("a: !!int s3cretPw9\n", "")])
+def test_a_yaml_that_does_not_read_is_refused_without_its_text(tmp_path, bad, place):
+    for result in (write_project_config(str(tmp_path), "p", bad), write_repo_config(str(tmp_path), "p", "r", bad)):
+        assert result["success"] is False and result["error"] == f"the YAML does not read{place}"

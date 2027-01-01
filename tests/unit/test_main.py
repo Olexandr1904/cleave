@@ -131,3 +131,12 @@ class TestNoConfigError:
         )
         assert result.returncode != 0
         assert "error" in result.stderr.lower() or "required" in result.stderr.lower()
+
+
+def test_a_configuration_error_shows_no_password(capsys):
+    from config.config_loader import ConfigError
+    error = ConfigError("'https://u:s3cretPw9@gitlab.example.com' is wrong")
+    with patch("config.config_loader.load_config", side_effect=error):
+        assert main(["--config", "x", "--dry-run"]) == 1
+    printed = capsys.readouterr().err
+    assert "Configuration error: 'https://u:***@gitlab.example.com' is wrong" in printed

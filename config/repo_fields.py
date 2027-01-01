@@ -15,6 +15,7 @@ import yaml
 
 from config.obsolete import OBSOLETE
 from config.schemas import RepoConfig
+from config.yaml_edit import error_place, read_yaml
 
 # The keys whose value is a credential: a `${NAME}` reference is the only value the settings accept for one.
 SECRET_NAMES = frozenset({"token", "api_key", "bot_token", "password", "api_token", "apikey", "secret"})
@@ -46,9 +47,17 @@ _FORGE_DEFAULTS: dict[str, dict[str, Any]] = {
     "reviewer.process.address_protected": {"gitlab": [".gitlab-ci.yml", ".gitlab/**"]},
 }
 
+# What decides whether a push asks first, and what it may touch: the branches Cleave never pushes, the paths whose
+# fix waits for "push anyway", the paths whose fix the lint gate runs on (on the host), the rules that name a run's base
+# and the branch it pushes.
+_PUSH_GUARDS = frozenset({
+    "vcs.default_branch", "vcs.github.default_branch", "vcs.gitlab.default_branch", "reviewer.base_branch",
+    "reviewer.process.address_protected", "reviewer.process.lint_paths", "skill_flow.base_rules",
+})
+
 # Anything that runs on the host or decides where code and credentials go (spec 5.8); helpers.* and every secret
 # are added by the rule below.
-_PRIVILEGED = frozenset({
+_PRIVILEGED = _PUSH_GUARDS | {
     "reviewer.readiness.status_command", "reviewer.readiness.threads_command",
     "reviewer.poster.review_command", "reviewer.poster.replies_command",
     "reviewer.poster.dry_run_flag", "reviewer.poster.confirm_flag",
@@ -56,7 +65,7 @@ _PRIVILEGED = frozenset({
     "linting.run_command", "testing.run_command", "build.check_command",
     "skill_flow.gates", "skill_flow.build_env", "git.clone_url",
     "vcs.github.owner", "vcs.github.repo", "vcs.gitlab.url", "vcs.gitlab.project_id",
-})
+}
 
 _ENV_REF_PATHS = frozenset({"git.clone_url"})
 _FILE_REFS = frozenset({"reviewer.process.doc_file", "reviewer.process.address_doc_file",
@@ -77,7 +86,10 @@ _HELP: dict[str, str] = {
     "reviewer.quiet_minutes": "Minutes a PR must stay unchanged before it is reviewed.",
     "reviewer.max_files_auto": "A PR of more files than this waits for the operator.",
     "reviewer.process.doc_file": "The review process document, a file beside this YAML.",
-    "reviewer.process.address_protected": "Paths a fix to a thread is never pushed to.",
+    "reviewer.process.address_protected": "A fix to a thread that touches one of these paths is held: only \"push "
+                                          "anyway\" pushes it.",
+    "reviewer.process.lint_paths": "Paths whose fixes the lint gate checks, on the host, before Push is offered; empty "
+                                   "checks none. List only source the lint reads, never code it compiles and loads.",
     "git.clone_url": "Where the repo is cloned from; may embed a ${VAR} reference.",
     "git.cleave_attribution": "Commit as Cleave with its Co-Authored-By line.",
     "skill_flow.gates": "Checks run before a push, by name (test, lint, build).",
@@ -223,8 +235,40 @@ def _holds_substitution(value: Any) -> bool:
     return False
 
 
+_MOST_VALUES = 20_000   # far more than a repo's YAML holds
+
+
+def _alias_problem(text: str) -> str:
+    """What is wrong with the aliases (`*name`) of a YAML text, "" for nothing: one of a value it is inside (`&a [*a]`),
+    which nothing could walk to its end, or so many that the values, each alias's counted where it is used, are more
+    than `_MOST_VALUES`: a few hundred bytes can hold millions, and building a merge key's (`<<`) or walking them would stop
+    the daemon. Read from the text's nodes, each walked once, before any value is built."""
+    sizes: dict[int, int | None] = {}   # by a node's id; None while it is walked
+
+    def size(node: yaml.Node) -> int | None:
+        if id(node) not in sizes:
+            sizes[id(node)] = None
+            inside = ([part for pair in node.value for part in pair] if isinstance(node, yaml.MappingNode)
+                      else node.value if isinstance(node, yaml.SequenceNode) else [])
+            total = 1
+            for part in inside:
+                if (n := size(part)) is None:
+                    return None
+                total += n
+            sizes[id(node)] = total
+        return sizes[id(node)]
+
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    values = 0 if root is None else size(root)
+    if values is None:
+        return "an alias (*) of a value it is inside"
+    return f"more than {_MOST_VALUES} values when its aliases (*) are written out" if values > _MOST_VALUES else ""
+
+
 def check_value(spec: FieldSpec, value: Any) -> str | None:
-    """A problem with `value` as a `set` of `spec`, or None when it is acceptable."""
+    """A problem with `value` as a `set` of `spec`, or None when it is acceptable. The message never quotes the
+    value, which may hold a secret."""
+    substitutes = spec.privileged and spec.path not in _PUSH_GUARDS   # its value may read an environment variable
     if spec.ignored:
         return f"{spec.path} is ignored in a repo's YAML (the project's is used): it can only be removed"
     kind = spec.type
@@ -242,24 +286,26 @@ def check_value(spec: FieldSpec, value: Any) -> str | None:
             return f"{spec.path} takes only a ${{NAME}} reference to an environment variable (or empty)"
         if kind == "enum" and value not in spec.choices:
             return f"{spec.path} must be one of {', '.join(repr(c) for c in spec.choices)}"
-        if _substituted(value) and not (spec.env_ref or spec.privileged):
+        if _substituted(value) and not (spec.env_ref or substitutes):
             return f"{spec.path} may not contain '${{': it would be replaced by an environment variable at load"
         return None
     if kind in ("lines", "argv"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return f"{spec.path} must be a list of text items"
-        if not spec.privileged and any(_substituted(v) for v in value):
+        if not substitutes and any(_substituted(v) for v in value):
             return f"{spec.path} may not contain '${{': it would be replaced by an environment variable at load"
         return None
     # yaml: the value arrives as text
     if not isinstance(value, str):
         return f"{spec.path} must be YAML text"
     try:
-        parsed = yaml.safe_load(value)
+        if problem := _alias_problem(value):
+            return f"{spec.path} holds {problem}"
+        parsed = read_yaml(value)
     except yaml.YAMLError as e:
-        return f"{spec.path} is not valid YAML: {str(e).splitlines()[0] if str(e) else 'parse error'}"
+        return f"{spec.path} is not valid YAML{error_place(e)}"
     if not _fits(parsed, _hints()[spec.path]):
         return f"{spec.path} does not have the expected shape"
-    if not spec.privileged and _holds_substitution(parsed):
+    if not substitutes and _holds_substitution(parsed):
         return f"{spec.path} may not contain '${{': it would be replaced by an environment variable at load"
     return None

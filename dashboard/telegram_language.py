@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from config.schemas import TELEGRAM_LANGUAGES
+from config.yaml_edit import error_place, read_yaml
 from dashboard.reviews_api import _cross_site
 from orchestrator.tg_i18n import project_language
 
@@ -74,9 +75,9 @@ def set_yaml_value(path: Path, section: str, key: str, value: Any, written: str)
 def _check(old: str, new: str, section: str, key: str, value: Any) -> None:
     """`new` must read as `old` with section.key set, and as nothing else."""
     try:
-        before, after = yaml.safe_load(old) or {}, yaml.safe_load(new)
+        before, after = read_yaml(old) or {}, read_yaml(new)
     except yaml.YAMLError as e:
-        raise YamlEditError(f"the file does not read as YAML after the edit: {e}") from None
+        raise YamlEditError(f"the file does not read as YAML after the edit{error_place(e)}") from None
     if not isinstance(before, dict) or not isinstance(before.get(section) or {}, dict):
         raise YamlEditError(f"the {section} section is not a mapping; edit the file by hand")
     expected = {**before, section: {**(before.get(section) or {}), key: value}}

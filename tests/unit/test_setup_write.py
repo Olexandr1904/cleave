@@ -651,3 +651,17 @@ async def test_a_new_organization_unsigned_writes_the_switch_off(config, env, se
     assert written["git"] == {"cleave_attribution": False}
     project = load_config(str(config))[1]["acme"]
     assert project.config.cleave_attribution is False and project.repos["app"].git.cleave_attribution is False
+
+
+async def test_check_config_masks_a_password_the_loader_quotes(tmp_path, env, monkeypatch):
+    async def quotes(*args, **kwargs):
+        class Proc:
+            returncode = 0
+
+            async def communicate(self):
+                return b'{"success": false, "error": "\'https://u:s3cretPw9@gitlab.example.com\' is wrong"}\n', b""
+        return Proc()
+
+    monkeypatch.setattr(write_module.asyncio, "create_subprocess_exec", quotes)
+    result = await check_config(tmp_path, env, repo_root=REPO_ROOT)
+    assert result["error"] == "'https://u:***@gitlab.example.com' is wrong"

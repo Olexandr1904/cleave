@@ -180,15 +180,36 @@ def _referenced(config: Path) -> set[str]:
             for name in env_var_names(yaml.safe_load(path.read_text(encoding="utf-8")))}
 
 
+def _hosts(value: str) -> set[str]:
+    """The host a message may name of a value that is a URL, or the part of one after its scheme: without its port,
+    its user and its path."""
+    hosts = set()
+    for url in (value, f"//{value}"):
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:      # a bracket that does not close
+            continue
+        if host and len(host) >= 4 and ("://" in value or "." in host):
+            hosts.add(host)
+    return hosts
+
+
 def _without(text: str, secrets: dict[str, str]) -> str:
-    """The text with each value of 4 characters or more written as ${NAME}: as it is, and as repr() quotes it inside
-    a longer string (backslashes and control characters escaped, and a ' escaped when the string also holds a ");
-    the longest form first."""
-    forms = [(form, name) for name, value in secrets.items() if len(value) >= 4
-             for form in {value, repr(value)[1:-1], repr(value + '"')[1:-2]}]
-    for form, name in sorted(forms, key=lambda item: -len(item[0])):
-        text = text.replace(form, f"${{{name}}}")
-    return text
+    """The text with each value of 4 characters or more written as ${NAME}, in any case (urlsplit gives a host in lower
+    case): as it is, as repr() quotes it inside a longer string (backslashes and control characters escaped, and a '
+    escaped when the string also holds a "), and the host of a URL; the longest form first."""
+    forms: dict[str, str] = {}
+    written: set[str] = set()
+    for name, value in secrets.items():
+        if len(value) >= 4:
+            for form in (value, repr(value)[1:-1], repr(value + '"')[1:-2], *_hosts(value)):
+                forms.setdefault(form.lower(), name)
+                written.add(form)
+    if not forms:
+        return text
+    # Each form in its own case too: the lower case of a few letters (`İ`) is two characters, which it does not match.
+    pattern = re.compile("|".join(map(re.escape, sorted(written | forms.keys(), key=len, reverse=True))), re.IGNORECASE)
+    return pattern.sub(lambda m: f"${{{forms.get(m[0].lower(), '...')}}}", text)
 
 
 def main(argv: list[str] | None = None) -> int:

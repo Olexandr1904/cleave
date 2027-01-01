@@ -38,6 +38,22 @@ def _refused(reason: str) -> YamlEditError:
     return YamlEditError(_BY_HAND + reason)
 
 
+def read_yaml(text: str) -> Any:
+    """`yaml.safe_load`, with a value its tag cannot build (the date `2024-13-45`, `!!int x`) a YAMLError too: PyYAML
+    lets the ValueError, KeyError, … of its constructors through."""
+    try:
+        return yaml.safe_load(text)
+    except (ValueError, TypeError, LookupError, AttributeError) as e:
+        raise yaml.YAMLError(type(e).__name__) from None
+
+
+def error_place(error: yaml.YAMLError) -> str:
+    """Where PyYAML stopped, as ` (line 2, column 5)`, "" when it does not say. The one thing of its message a text
+    for the page or the log may give: the message itself quotes the YAML, which may hold a secret."""
+    mark = getattr(error, "problem_mark", None)
+    return f" (line {mark.line + 1}, column {mark.column + 1})" if mark is not None else ""
+
+
 def _unreadable(reason: str, error: yaml.YAMLError) -> YamlEditError:
     """A refusal for text PyYAML cannot read, naming only the line: PyYAML's own message quotes the file's text,
     which may be a secret."""
@@ -88,9 +104,10 @@ def apply_changes(text: str, changes: list[Change]) -> str:
         lines[start:end] = new
         origin[start:end] = [None] * len(new)
     result = "".join(lines)
-    _check_content(old, result, changes)
+    final = result.removesuffix(newline) if unended else result
+    _check_content(text, final, changes)   # the two files: a final line break can be a block scalar's
     _check_layout(old, result, allowed, inserts)
-    return result.removesuffix(newline) if unended else result
+    return final
 
 
 def _edit(lines: list[str], change: Change, newline: str) -> tuple[int, int, list[str]] | None:
@@ -263,7 +280,7 @@ def _scalar(value: Any, flow: bool = False) -> str:
 def _reads_back(plain: str, flow: bool) -> bool:
     """Whether `plain`, written unquoted, reads as the same string (inside a flow collection when `flow`)."""
     try:
-        return yaml.safe_load(f"[{plain}]" if flow else plain) == ([plain] if flow else plain)
+        return read_yaml(f"[{plain}]" if flow else plain) == ([plain] if flow else plain)
     except yaml.YAMLError:
         return False
 
@@ -271,11 +288,11 @@ def _reads_back(plain: str, flow: bool) -> bool:
 def _check_content(old: str, new: str, changes: list[Change]) -> None:
     """Guard 1: `new` reads as `old` with exactly `changes` applied, types included (1 is not true)."""
     try:
-        expected = yaml.safe_load(old)
+        expected = read_yaml(old)
     except yaml.YAMLError as e:
         raise _unreadable("the file does not read as YAML", e) from None
     try:
-        after = yaml.safe_load(new)
+        after = read_yaml(new)
     except yaml.YAMLError as e:
         raise _unreadable("the file would not read as YAML after the edit", e) from None
     expected = {} if expected is None else expected

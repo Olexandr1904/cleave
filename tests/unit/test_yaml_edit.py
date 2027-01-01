@@ -151,3 +151,24 @@ def test_refuses_anchors_a_kept_tail_a_document_end_and_an_explicit_null(text, c
     with pytest.raises(YamlEditError) as refused:
         apply_changes(text, [change])
     assert str(refused.value) == "edit this key in the file by hand: " + reason
+
+
+# --- CodeRabbit fix wave ---
+
+@pytest.mark.parametrize("text, change", [
+    ("git:\n  name: |\n    Cleave Bot", Change("reviewer.quiet_minutes", "set", 45)),  # it would gain a newline
+    ("git:\n  name: >\n    Cleave Bot", Change("git.depth", "set", 1)),
+    ("name: |\n  Cleave Bot\nb: 2", Change("b", "unset")),                              # it would lose its newline
+])
+def test_an_edit_at_an_unended_files_end_never_changes_a_block_scalar(text, change):
+    with pytest.raises(YamlEditError, match="the edit would change more than the keys it names"):
+        apply_changes(text, [change])
+
+@pytest.mark.parametrize("text, change, expected", [
+    ("b: 1\nname: |\n  Cleave Bot", Change("b", "set", 2), "b: 2\nname: |\n  Cleave Bot"),       # an edit above it
+    ("name: |\n  Cleave Bot", Change("name", "set", "x"), "name: x"),
+    ("name: |-\n  Cleave Bot", Change("b", "set", 2), "name: |-\n  Cleave Bot\nb: 2"),            # no newline to gain
+    ("name: |\n  Cleave Bot\nb: 1", Change("c", "set", [1]), "name: |\n  Cleave Bot\nb: 1\nc:\n- 1"),
+])
+def test_an_unended_file_with_a_block_scalar_is_edited_when_it_stays_the_same(text, change, expected):
+    assert apply_changes(text, [change]) == expected
