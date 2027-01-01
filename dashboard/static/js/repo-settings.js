@@ -12,6 +12,7 @@ const RESTART_TEXT = 'Saved. The daemon still runs the previous settings until i
 const DISABLE_WARNING = 'Turning the repo off: after the restart it leaves the dashboard, and only an edit of its YAML '
   + 'on the host turns it back on.';
 const CONFIRM = 'I have checked the commands and hosts above';
+const HIDDEN_CHANGE = 'The hidden part changes.';   // the diff's line says it too (repo_settings.py)
 const BY_HAND = 'The daemon never reads a key written with a dot in its name, or one that is not text, as nested keys: '
   + 'edit this key in the file by hand.';
 
@@ -147,6 +148,8 @@ function chipText(payload, row) {
   if (set) return 'set here';
   if (spec.unused) return `default ${short(spec, spec.default)}`;
   const ref = payload.env_refs?.[spec.path];
+  const derived = payload.derived_refs?.[spec.path];   // the loader derives it from a key read from the environment
+  if (inherited === undefined && derived) return `default (reads \${${derived}})`;
   if (inherited === undefined) {
     return ref ? `from the organization (reads \${${ref}})` : `default ${short(spec, defaultOf(payload, spec))}`;
   }
@@ -253,9 +256,13 @@ function companionHtml(payload, key) {
   const c = payload.companions[key];
   const info = COMPANIONS[key];
   const named = typeof payload.values[info.ref] === 'string' && payload.values[info.ref] !== '';
-  const help = named
-    ? `Named by <code>${esc(info.ref)}</code>: ${esc(info.reads)}, so an edit applies from the next job, without a restart.`
-    : `<code>${esc(info.ref)}</code> does not name it: ${esc(info.reads)} only once it does.`;
+  // `live`: the running daemon uses this name, so a job reads the file as it is then.
+  const help = !named ? `<code>${esc(info.ref)}</code> does not name it: ${esc(info.reads)} only once it does and the `
+      + 'daemon has restarted.'
+    : c.live
+      ? `Named by <code>${esc(info.ref)}</code>: ${esc(info.reads)}, so an edit applies from the next job, without a restart.`
+      : `Named by <code>${esc(info.ref)}</code>, but the running daemon does not use that name yet: ${esc(info.reads)} `
+        + 'after a restart.';
   return `<div class="rs-companion" data-rs-companion="${esc(key)}">
     <div class="rs-row-head"><span class="rs-label">${esc(info.title)}</span><code class="rs-path">${esc(c.name)}</code>
       <span class="rs-badge">file</span><span class="rs-chip">${c.refused ? 'refused' : c.exists ? 'exists' : 'missing'}</span>
@@ -309,7 +316,7 @@ function build(node, payload) {
   root.querySelectorAll('[data-rs-row]').forEach(el => p.rowEls.set(el.dataset.rsRow, el));
   root.querySelectorAll('[data-rs-companion]').forEach(el => p.companionEls.set(el.dataset.rsCompanion, el));
   root.querySelectorAll('.rs-shell').forEach(shell =>
-    showCommand(shell, shell.closest('[data-rs-row]').querySelector('[data-rs-path]').value));
+    showCommand(p, shell, shell.closest('[data-rs-row]').querySelector('[data-rs-path]')));
   root.addEventListener('input', e => onEdit(p, e.target));
   root.addEventListener('change', e => onEdit(p, e.target));
   root.addEventListener('click', e => onClick(p, e));
@@ -331,7 +338,7 @@ function savedText(notice) {
   if (saved.live_now?.length) return 'Saved. Applies from the next job; no restart needed.';
   if (notice.files.length) {
     return 'Saved. No restart needed, but the running settings do not name the files saved: they are read once the '
-      + 'YAML names them.';
+      + 'YAML names them and the daemon has restarted.';
   }
   return 'Saved. Nothing the daemon reads changed.';
 }
@@ -470,8 +477,9 @@ const problemsHtml = problems => `<ul>${problems.map(problem =>
 // ── Events ──
 
 // An argv editor's command line, quoted as a shell would need it (read only: the command runs without a shell).
-function showCommand(shell, text) {
-  const argv = parseEdit({ type: 'argv' }, text).value;
+function showCommand(p, shell, editor) {
+  const row = p.rows.find(r => r.spec.path === editor.dataset.rsPath);
+  const argv = parseEdit(row.spec, editor.value, row.value).value || [];
   shell.hidden = !argv.length;
   shell.querySelector('code').textContent = shellJoin(argv);
 }
@@ -484,7 +492,7 @@ function onEdit(p, target) {
     const el = p.rowEls.get(path);
     setProblem(el, '');
     const shell = el.querySelector('.rs-shell');
-    if (shell) showCommand(shell, target.value);
+    if (shell) showCommand(p, shell, target);
   } else if (key !== undefined) {
     setProblem(p.companionEls.get(key), '');
   } else {
@@ -572,7 +580,7 @@ async function preview(p) {
   lockForm(p);
 }
 
-function diffHtml(diff) {
+export function diffHtml(diff) {
   if (!diff) return '<div class="rs-note">No line of the files changes.</div>';
   const lines = diff.replace(/\n$/, '').split('\n').map(line => {
     let cls = '';
@@ -580,20 +588,21 @@ function diffHtml(diff) {
     else if (line.startsWith('@@')) cls = 'rs-d-hunk';
     else if (line.startsWith('+')) cls = 'rs-d-add';
     else if (line.startsWith('-')) cls = 'rs-d-del';
-    else if (line.endsWith(': changed (content hidden)')) cls = 'rs-d-note';
+    else if (line.endsWith(': changed (content hidden)') || line.endsWith(`: ${HIDDEN_CHANGE}`)) cls = 'rs-d-note';
     return `<span class="${cls}">${esc(line)}</span>`;
   });
   return `<pre class="rs-diff">\n${lines.join('\n')}</pre>`;
 }
 
-function privilegedHtml(p, list) {
+export function privilegedHtml(p, list) {
   if (!list?.length) return '';
   const specs = new Map(p.rows.map(row => [row.spec.path, row.spec]));
   return `<div class="rs-privileged">
     <div class="rs-privileged-title">These run on the host or decide where code and credentials go</div>
-    ${list.map(({ path, old, new: next }) => `<div class="rs-priv-row"><code class="rs-path">${esc(path)}</code>
+    ${list.map(({ path, old, new: next, hidden_change: hidden }) => `<div class="rs-priv-row"><code class="rs-path">${esc(path)}</code>
       <div class="rs-priv-values"><pre class="rs-priv-old">\n${esc(valueText(specs.get(path), old))}</pre>
         <span class="rs-arrow">→</span><pre class="rs-priv-new">\n${esc(valueText(specs.get(path), next))}</pre></div>
+      ${hidden ? `<div class="rs-note">${esc(HIDDEN_CHANGE)}</div>` : ''}
     </div>`).join('')}
     <label class="rs-confirm"><input type="checkbox" id="rs-confirm" data-rs-confirm aria-label="${esc(CONFIRM)}"> ${
   esc(CONFIRM)}</label>

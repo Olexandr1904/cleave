@@ -8,11 +8,13 @@ let baseline = null;
 let renders = 0;   // a newer render makes an older one's answer stale
 
 export async function renderSettings() {
-  const content = document.getElementById('content');
-  content.innerHTML = '<div class="state-msg">Loading…</div>';
-  // An answer that comes after the operator left Settings (or opened it again) draws nothing.
+  // An answer that comes after the operator left Settings (or opened it again) draws nothing, and neither does this
+  // module when it loads after that: a repo's form may be shown by now.
   const seq = ++renders;
   const here = () => seq === renders && routeOf(location.hash).view === 'settings';
+  if (!here()) return;
+  const content = document.getElementById('content');
+  content.innerHTML = '<div class="state-msg">Loading…</div>';
 
   try {
     const r = await fetch('/api/settings/model');

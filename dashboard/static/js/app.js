@@ -1,6 +1,7 @@
 // app.js — state management, routing, the sidebar's tree, the tabs, auto-refresh. Tickets is the home view.
 
 import { loadEvents, loadDaemonStatus, loadReviews, loadRuns, loadTree } from './api.js';
+import { returnToForm } from './form-history.js';
 import { esc, htmlChanged } from './helpers.js';
 import { routeOf, setRoutedHash } from './routes.js';
 import { renderEventsHtml } from './events.js';
@@ -393,16 +394,12 @@ async function init() {
   });
 
   // Hash routing — survives page refresh
-  window.addEventListener('hashchange', e => {
+  window.addEventListener('hashchange', () => {
     if (state._suppressHashChange) return;
     const seq = history.state?.seq;
     if (seq === entrySeq) return;  // back on the form's entry, after a cancelled Back or Forward
-    if (!mayLeave()) {  // the form stays, with its edits, and so does the history
-      if (typeof seq === 'number') {
-        history.go(entrySeq - seq);  // a Back or Forward: return to the form's entry
-      } else {  // a new entry (a link, a typed hash): it shows the form's hash, and its number, instead
-        history.replaceState({ ...history.state, seq: entrySeq }, '', new URL(e.oldURL).hash);
-      }
+    if (!mayLeave()) {  // the form stays, with its edits: return to its entry
+      returnToForm(history, entrySeq);
       return;
     }
     numberEntry();

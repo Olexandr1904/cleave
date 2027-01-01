@@ -151,3 +151,37 @@ test('isMasked: only the {masked: true} the server sends is a masked secret', ()
   assert.equal(isMasked({ masked: true }), true);
   for (const value of [null, undefined, '', 'x', { masked: 'yes' }, {}, ['masked']]) assert.equal(isMasked(value), false);
 });
+
+const argvRow = value => [{ spec: spec('poster.review_command', 'argv'), set: true, value }];
+const argvChange = (value, text) => changeSet(argvRow(value), new Map([['poster.review_command', text]]));
+
+test('an argv round-trips every operand, the empty and the blank ones too', () => {
+  for (const value of [['x', ''], ['', 'x'], ['x', '', 'y'], ['x', '  ', 'y '], ['', ''], [''], ['a\nb', 'c']]) {
+    const text = editText(argvRow(value)[0].spec, value);
+    assert.deepEqual(parseEdit(argvRow(value)[0].spec, text, value), { ok: true, value });
+    assert.deepEqual(argvChange(value, text), { changes: [], errors: new Map() });
+  }
+});
+
+test('an edit of one operand drops no other', () => {
+  assert.deepEqual(argvChange(['x', '', 'y', ' '], 'z\n\ny\n ').changes[0].value, ['z', '', 'y', ' ']);
+  assert.deepEqual(argvChange(['x', ''], 'z\n').changes[0].value, ['z', '']);   // the empty last one stays
+});
+
+test('a trailing newline typed by accident adds no operand', () => {
+  assert.deepEqual(argvChange(['x', 'y'], 'x\ny\n\n').changes, []);
+  assert.deepEqual(argvChange(['x', '', 'y'], 'x\n\nz\n').changes[0].value, ['x', '', 'z']);
+  assert.deepEqual(parseEdit(spec('a', 'argv'), '\n'), { ok: true, value: [] });
+});
+
+test('an operand that runs over lines is edited by hand', () => {
+  const { changes, errors } = argvChange(['sh', '-c', 'a\nb'], 'bash\n-c\na\nb');
+  assert.deepEqual(changes, []);
+  assert.match(errors.get('poster.review_command'), /by hand/);
+});
+
+test('a value the server sent masked is no change while it is untouched', () => {
+  const value = ['curl', 'PRIVATE-TOKEN: «hidden»'];
+  assert.deepEqual(changeSet(argvRow(value), new Map()).changes, []);
+  assert.deepEqual(argvChange(value, value.join('\n')).changes, []);
+});

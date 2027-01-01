@@ -56,13 +56,26 @@ export function editText(spec, value) {
   return String(value);
 }
 
+// A command's operands, one a line, each kept as typed, an empty or a blank one too. A newline typed after the last
+// one adds none, unless the file's command (`loaded`) ends with an empty operand, whose line that is.
+function argvOf(text, loaded) {
+  const was = Array.isArray(loaded) ? loaded : [];
+  if (was.length && text === editText({ type: 'argv' }, was)) return { ok: true, value: was };
+  if (was.some(arg => /[\r\n]/.test(arg))) {
+    return { ok: false, error: 'An operand of this command runs over lines: edit it in the file by hand.' };
+  }
+  const operands = was.at(-1) === '' ? text : text.replace(/\n+$/, '');
+  return { ok: true, value: operands === '' ? [] : operands.split('\n') };
+}
+
 // What an editor's text means: {ok: true, value}, where an undefined value is "not set", or {ok: false, error}.
-export function parseEdit(spec, text) {
+// `loaded` is the value the file holds, which an argv's text is read against.
+export function parseEdit(spec, text, loaded) {
   switch (spec.type) {
     case 'lines':
       return { ok: true, value: text.split('\n').map(line => line.trim()).filter(Boolean) };
     case 'argv':
-      return { ok: true, value: text.split('\n').filter(line => line.trim() !== '') };
+      return argvOf(text, loaded);
     case 'yaml':
       return { ok: true, value: text };
     case 'int':
@@ -91,12 +104,13 @@ export function changeSet(rows, edits) {
     if (spec.by_hand || !edits.has(spec.path)) continue;
     const text = edits.get(spec.path);
     const masked = set && isMasked(value);
+    if (set && spec.type === 'argv' && value?.length && text === editText(spec, value)) continue;   // [''] reads as ''
     if (text === '') {
       if (set && !masked) changes.push({ path: spec.path, op: 'unset' });
       continue;
     }
     if (set && !masked && text === editText(spec, value)) continue;
-    const parsed = parseEdit(spec, text);
+    const parsed = parseEdit(spec, text, set ? value : undefined);
     if (!parsed.ok) {
       errors.set(spec.path, parsed.error);
       continue;
