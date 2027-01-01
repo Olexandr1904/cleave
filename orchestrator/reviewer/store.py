@@ -24,7 +24,9 @@ _JOB_COLUMNS = (
     "id, scope, number, kind, head_sha, key, state, reason, created_at, updated_at, retry_at"
 )
 _CONFIRMATION_COLUMNS = "id, job_id, chat_id, state, created_at, data"
-_LANDED_STATES = ("posted", "partial")  # a post that landed, in full or in part
+# A post that landed, in full or in part: an unverified one records what landed only when its notes did and GitLab
+# did not answer its approval.
+_LANDED_STATES = ("posted", "partial", "unverified")
 # A replies Post records only the steps GitHub showed, so its landed items count in these final states too;
 # an interrupted one records none.
 _REPLY_LANDED_STATES = ("posted", "partial", "failed", "unverified")

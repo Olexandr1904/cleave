@@ -78,19 +78,18 @@ def _to_answer(discussion: dict, author: str) -> list[str]:
     return [login for login in (starter, author) if login != last]
 
 
-def _checks_failed(mr: dict) -> bool:
-    """The head pipeline failed, or the head has none while GitLab will not merge without one passing."""
-    pipeline = mr.get("head_pipeline")
-    if pipeline and pipeline["sha"] == mr["sha"]:  # a pipeline of an earlier head is not the head's
+def _checks_failed(mr: dict, pipeline: dict | None) -> bool:
+    """The head's `pipeline` failed, or the head has none while GitLab will not merge without one passing."""
+    if pipeline:
         return pipeline["status"] in ("failed", "canceled")
     return mr.get("detailed_merge_status") == "ci_must_pass"
 
 
 def turns_for(mr: dict, discussions: list[dict], reviewers: list[dict], commits: list[dict], versions: list[dict],
-              approvals: list[str]) -> tuple[Turn, ...]:
+              approvals: list[str], pipeline: dict | None) -> tuple[Turn, ...]:
     """Every person's turns on the MR, by the GitLab turn rules read for each of them: `reviewers` as
     GET …/reviewers gives them (with their states), `commits` with their parent_ids, `versions` as GET …/versions
-    gives them (one per push), `approvals` who approved it."""
+    gives them (one per push), `approvals` who approved it, `pipeline` its head's (the reader's head_pipeline)."""
     author, draft = _login(mr), mr["draft"]
     # When each reviewer last reviewed: their newest note of these.
     reviewed_at = _review_notes(discussions)
@@ -126,7 +125,7 @@ def turns_for(mr: dict, discussions: list[dict], reviewers: list[dict], commits:
         turns.append(Turn(author, "finish_draft"))
     if mr["has_conflicts"]:
         turns.append(Turn(author, "resolve_conflicts"))
-    if _checks_failed(mr):
+    if _checks_failed(mr, pipeline):
         turns.append(Turn(author, "fix_checks"))
     if mr.get("detailed_merge_status") == "mergeable":
         turns.append(Turn(author, "merge"))
@@ -174,12 +173,16 @@ class GitLabReadiness:
         # (MR, read) -> (the MR's updated_at in the list, what the read gave then).
         self._reads: dict[tuple[int, str], tuple[str, list]] = {}
 
-    async def _cached(self, listed: dict, read: Callable[[int], Awaitable[list]]) -> list:
+    def _is_cached(self, listed: dict, read: Callable[[int], Awaitable[list]]) -> bool:
+        cached = self._reads.get((listed["iid"], read.__name__))
+        return cached is not None and cached[0] == listed["updated_at"]
+
+    async def _cached(self, listed: dict, read: Callable[[int], Awaitable[list]], *, again: bool = False) -> list:
+        """What `read` gives of the MR, read when its updated_at in the list changed, or `again`."""
         key = (listed["iid"], read.__name__)
-        cached = self._reads.get(key)
-        if cached is None or cached[0] != listed["updated_at"]:
-            cached = self._reads[key] = (listed["updated_at"], await read(listed["iid"]))
-        return cached[1]
+        if again or not self._is_cached(listed, read):
+            self._reads[key] = (listed["updated_at"], await read(listed["iid"]))
+        return self._reads[key][1]
 
     async def board(self, clone_dir: Path) -> BoardSnapshot:
         """The open MRs that involve the token's user, by number from the newest. `clone_dir` is not read."""
@@ -189,10 +192,15 @@ class GitLabReadiness:
         self._reads = {key: value for key, value in self._reads.items() if key[0] in numbers}
         prs = []
         for item in sorted(listed, key=lambda mr: mr["iid"], reverse=True):
+            kept = self._is_cached(item, self._reader.discussions)
             discussions = await self._cached(item, self._reader.discussions)
             approvals = await self._cached(item, self._reader.approvals)
             if not involves(item, me, discussions, approvals):
                 continue
+            # Resolving a thread without a note leaves updated_at as it was: threads that are someone's turn are read
+            # again, once per poll, so no turn outlives its thread.
+            if kept and any(_is_thread(d) and _to_answer(d, _login(item)) for d in discussions):
+                discussions = await self._cached(item, self._reader.discussions, again=True)
             # Read every time: its head pipeline is not in the list, and it and the merge status change without a
             # new updated_at.
             mr = await self._reader.mr(item["iid"])
@@ -202,7 +210,8 @@ class GitLabReadiness:
             prs.append(SnapshotPR(
                 number=mr["iid"], title=mr["title"], url=mr["web_url"], author=_login(mr), draft=mr["draft"],
                 threads_truncated=False,  # every discussion is read
-                turns=turns_for(mr, discussions, reviewers, commits, versions, approvals),
+                turns=turns_for(mr, discussions, reviewers, commits, versions, approvals,
+                                await self._reader.head_pipeline(mr)),
                 extra={"avatars": _avatars(mr)},
             ))
         return BoardSnapshot(me=me, prs=tuple(prs))

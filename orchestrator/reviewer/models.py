@@ -68,8 +68,9 @@ class Check:
 class MergeState:
     """What the forge says of merging a PR: GitHub's mergeStateStatus (BLOCKED, BEHIND, DIRTY, CLEAN, UNKNOWN…), or
     GitLab's status mapped onto them, its base and head branches, its head, whether the head branch is in another
-    repo, the review decision ("" for none), the head's checks, None when no check ran on it, and the forge's finer
-    status where it has one (GitLab's detailed_merge_status; "" on GitHub)."""
+    repo, the review decision ("" for none), the head's checks, None when no check ran on it, the forge's finer
+    status where it has one (GitLab's detailed_merge_status; "" on GitHub), and the status of the head's pipeline on
+    GitLab, which can fail by a job its checks do not list ("" for none, and on GitHub)."""
     status: str
     base: str
     head_ref: str
@@ -78,6 +79,7 @@ class MergeState:
     review: str
     checks: tuple[Check, ...] | None
     detail: str = ""
+    pipeline: str = ""
 
 
 @dataclass(frozen=True)

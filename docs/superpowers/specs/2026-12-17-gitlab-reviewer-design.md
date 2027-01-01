@@ -126,7 +126,7 @@ The operator picked approach 1.
 | `merge` | `PUT …/merge` with `sha` and `squash` |
 | `merge_methods` | from the project's `merge_method` and `squash_option` (§6) |
 | `mark_ready` | `PUT …/merge_requests/:iid` with the title less its draft prefix (`Draft:`, `[Draft]`, `(Draft)`) |
-| `merge_state` | `detailed_merge_status` and the head pipeline's jobs (§6) |
+| `merge_state` | `detailed_merge_status`, the head pipeline's status and its jobs (§6) |
 | `review_candidates` | the reviewers and approvers of the author's 20 newest MRs, with counts |
 
 ### 2. Readiness on GitLab (built-in kind `gitlab`)
@@ -272,7 +272,7 @@ created after the report.
 | Request review… / Re-request | `PUT` `reviewer_ids`, the asked ones first; re-request uses GitLab's re-request endpoint where the instance has it, else removes and re-adds the reviewer (the dialog says which). Whom it asked again is whom GitLab removed and re-added: the asked logins that were the MR's reviewers already, as the reader reports them. Afterwards the MR's reviewers are read back and the answer names exactly who GitLab shows: an instance that keeps one reviewer per MR (GitLab Free) replaces rather than adds, and Cleave says so instead of "Asked X" |
 | Ready | the title less its draft prefix |
 | Merge | `PUT …/merge` with `sha`; methods offered: `merge`, plus `squash` unless the project's `squash_option` is `never`, only `squash` when it is `always` |
-| Re-run CI | offered on the operator's own MR under `fix_checks` (the head pipeline failed: retry its failed jobs, `POST /pipelines/:id/retry`) and when the head has no pipeline (create one: `POST …/merge_requests/:iid/pipelines`, and a branch pipeline, `POST /projects/:id/pipeline?ref=<source_branch>`, on a project that refuses MR pipelines). No empty commit. On GitHub the move keeps today's trigger |
+| Re-run CI | offered on the operator's own MR under `fix_checks` (the head pipeline failed: retry its failed jobs, `POST /pipelines/:id/retry`; when no listed job failed, one allowed to fail aside, so a job GitLab does not list, such as a trigger job, did, which the retry does not run again, create one; not while a listed job but a manual one waits or runs) and when the head has no pipeline (create one: `POST …/merge_requests/:iid/pipelines`, and a branch pipeline, `POST /projects/:id/pipeline?ref=<source_branch>`, on a project that refuses MR pipelines, unless the head has an MR pipeline). No empty commit. On GitHub the move keeps today's trigger |
 | Merge state | `detailed_merge_status` mapped onto today's statuses: `mergeable` → clean; `not_approved`, `blocked_status`, `discussions_not_resolved`, `ci_must_pass`, `ci_still_running` → blocked (with the reason in words); `need_rebase` → behind; `conflict` → dirty; `draft_status` → draft; `checking`, `unchecked` → unknown |
 | Checks | the head pipeline's jobs: name, state (`success` → passed, `failed` → failed unless `allow_failure`, else pending) |
 
@@ -350,7 +350,8 @@ exactly as on GitHub. The texts that say "The GitHub token of …" name the forg
 10. Fork MRs are left off the board.
 11. The board lists the MRs that involve the operator (as the GitHub tool does) and computes everyone's turns on
     them.
-12. Re-run CI on GitLab: retry a failed head pipeline, or create one when the head has none.
+12. Re-run CI on GitLab: retry a failed head pipeline, or create one when the head has none or when the pipeline
+    failed in a job GitLab does not list, such as a trigger job.
 13. Request review reads the reviewers back and reports what GitLab shows (one-reviewer instances replace).
 14. This project writes a template process document pair and the operator's own documents (§4).
 

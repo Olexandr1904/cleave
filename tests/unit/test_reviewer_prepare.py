@@ -14,8 +14,8 @@ from orchestrator.reviewer.forge_github import ForgeError
 from orchestrator.reviewer.models import Check, Job, JobRun, MergeState, PRComments, PRFull
 from orchestrator.reviewer.forge_words import forge_texts
 from orchestrator.reviewer.prepare import (
-    JobPaths, PrepareError, _numstat, existing_comments_md, job_paths, meta_env, prepare, section_hash, section_text,
-    ticket_json,
+    JobPaths, PrepareError, _numstat, checks_json, existing_comments_md, job_paths, meta_env, prepare, section_hash,
+    section_text, ticket_json,
 )
 from orchestrator.reviewer.readiness import ReadinessError
 from orchestrator.reviewer.report import Report, ReportItem, confirmed_findings
@@ -225,6 +225,17 @@ async def test_prepare_writes_artifacts(world, origin):
     assert world.paths.replies_plan.parent.is_dir() and not world.paths.replies_plan.exists()
     assert (prepared.pr, prepared.drift, prepared.clone.path) == (world.forge.pr, False, world.root / "clone")
     assert git("rev-parse", "HEAD", cwd=prepared.clone.path) == origin.base
+
+async def test_checks_json_names_the_status_of_a_gitlab_pipeline():
+    # It can fail in a job GitLab does not list, so the checks alone would read as passed.
+    class Forge:
+        async def merge_state(self, number):
+            return MergeState("BLOCKED", "develop", "feature", "a" * 40, False, "",
+                              (Check("build", "passed", "success"),), pipeline="failed")
+
+    assert await checks_json(Forge(), 7) == {
+        "checks": [{"name": "build", "state": "passed", "word": "success"}], "pipeline": "failed"}
+
 
 async def test_prepare_writes_the_head_checks_and_the_comments_of_earlier_prs(world):
     await world.prepare()

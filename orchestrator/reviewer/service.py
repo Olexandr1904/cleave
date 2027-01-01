@@ -853,10 +853,11 @@ class ReviewerService:
         return "done", f"Pushed an empty commit {sha[:9]} to #{number}: its checks start now; merge once they pass."
 
     async def _rerun_pipeline(self, ctx: RepoContext, row: BoardRow, head: str) -> tuple[str, str]:
-        """Re-run CI on GitLab: the MR's head pipeline retried, or one started where the head has none
-        (forge.rerun_ci), at the head the board showed (`head`), which GitLab's own MR must still show. No commit is
-        pushed. The MR is claimed before GitLab is asked, until it answers: a press meanwhile sends nothing (with no
-        pipeline on the head, each request would start one). pr_move's (state, text)."""
+        """Re-run CI on GitLab: the MR's head pipeline retried, or one started where the head has none or
+        where no job GitLab lists failed (forge.rerun_ci), at the head the board showed (`head`), which GitLab's own
+        MR must still show. No commit is pushed. The MR is claimed before GitLab is asked, until it answers: a press
+        meanwhile sends nothing (with no pipeline on the head, each request would start one). pr_move's (state,
+        text)."""
         forge, ref = ctx.forge.name, pr_ref(row.number)
         if len(head) < _MIN_HEAD or not row.head_sha.startswith(head):
             return "refused", "The PR's head moved since the board showed it: refresh it."

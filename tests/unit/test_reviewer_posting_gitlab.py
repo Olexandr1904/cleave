@@ -424,6 +424,83 @@ async def test_gitlab_approve_only(tmp_path):
     assert (post.kind, post.state, post.review_ids, post.urls) == ("approve", "posted", [-ME_ID], [MR_URL])
 
 
+APPROVE_ONLY = ReplyCommand("post", (), "APPROVE", no_summary=True)
+APPROVE_UNKNOWN = ('An approve of !12 at 26c4929c5 may have landed: check the PR, then add "anyway" to your reply to'
+                   " approve again. Nothing was done.")
+
+
+@pytest.mark.parametrize("answer, said", [
+    (httpx.Response(502), "GitLab 502"), (httpx.ReadTimeout("slow"), "ReadTimeout")])
+async def test_gitlab_unanswered_approval_is_unverified(tmp_path, monkeypatch, answer, said):
+    # GitLab did not answer the approve and its reads do not show it (yet): it may have landed.
+    fake = FakeGitLab()
+
+    def approve(request):
+        fake.writes.append(("POST", "/approve", {}))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(fake, "_approve", approve)
+    rig = Rig(tmp_path, fake)
+    out = await rig.post(APPROVE_ONLY)
+    assert out.state == "unverified" and out.text == (
+        f"Posting on !12 ran, but GitLab does not show it as planned (GitLab shows no approval by octo; {said} on the"
+        f" approval). Check the PR on GitLab before posting again: {MR_URL}")
+    assert [post.state for post in rig.posts()] == ["unverified"]
+    again = await rig.post(APPROVE_ONLY)
+    assert (again.state, again.text) == ("refused", APPROVE_UNKNOWN)
+    assert len(fake.writes) == 1
+
+
+@pytest.mark.parametrize("cmd, text", [
+    (APPROVE_ONLY, f"Approved !12 at 26c4929c5 without a body: {MR_URL}"),
+    (ReplyCommand("post", (1,), "APPROVE"), f"Posted on !12 at 26c4929c5 — APPROVE, 2 notes: {urls(1001, 1002)}\n"),
+])
+async def test_gitlab_unanswered_approval_that_gitlab_shows_is_posted(tmp_path, monkeypatch, cmd, text):
+    # GitLab took the approval, then failed to answer: its approvals show it, alone or after the notes.
+    fake = FakeGitLab()
+    land = fake._approve
+
+    def approve(request):
+        land(request)
+        return httpx.Response(502)
+
+    monkeypatch.setattr(fake, "_approve", approve)
+    rig = Rig(tmp_path, fake)
+    out = await rig.post(cmd)
+    assert out.state == "posted" and out.text.startswith(text)
+    assert [post.state for post in rig.posts()] == ["posted"] and fake.writes[-1][1] == "/approve"
+
+
+async def test_gitlab_refused_approval_is_failed(tmp_path):
+    rig = Rig(tmp_path, FakeGitLab(fail={1}, fail_status=401))
+    out = await rig.post(APPROVE_ONLY)
+    assert (out.state, out.text) == ("failed", "Not posted on !12: GitLab said GitLab 401.")
+    assert [post.state for post in rig.posts()] == ["failed"]
+    assert (await rig.post(APPROVE_ONLY)).state == "posted"  # a refused one can be tried again
+
+
+async def test_gitlab_unanswered_approval_after_the_notes_is_unverified(tmp_path):
+    # The notes landed and stay recorded; the approval may still land, so no plain retry of it is offered or taken.
+    fake = FakeGitLab(fail={3}, fail_status=502)
+    rig = Rig(tmp_path, fake)
+    out = await rig.post(ReplyCommand("post", (1,), "APPROVE"))
+    assert (out.state, out.text) == ("unverified", (
+        f"Partly posted on !12 at 26c4929c5: note 1, 2 of 2 landed ({urls(1001, 1002)}); landed 1;"
+        " not landed none — GitLab shows no approval by octo; GitLab 502 on the approval.\n"
+        f"Check the PR on GitLab before posting again: {MR_URL}"))
+    [post] = rig.posts()
+    assert (post.state, post.review_ids) == ("unverified", [1001, 1002])
+    assert rig.store.posted_count(SCOPE, N, HEAD) == (1, True)
+    assert rig.store.posted_numbers(rig.job, parse_report(REPORT, HEAD)) == {1}
+    again = await rig.post(APPROVE_ONLY)
+    assert (again.state, again.text) == ("refused", APPROVE_UNKNOWN)
+    assert len(fake.writes) == 3
+    out = await rig.post(dataclasses.replace(APPROVE_ONLY, anyway=True))
+    assert out.state == "posted" and fake.approvers == [{"id": ME_ID, "username": ME}]
+
+
 async def test_gitlab_second_approve_refused(tmp_path):
     fake = FakeGitLab(approvers=[{"id": ME_ID, "username": ME}])
     rig = Rig(tmp_path, fake)

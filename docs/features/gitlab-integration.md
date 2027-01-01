@@ -119,7 +119,10 @@ reviewer:
   post Request changes on GitLab, so Comment and Approve only. Resolving
   a thread the operator answered is the reviewer's move, so
   `resolve_threads` is never a turn. Re-run CI retries the failed head pipeline, or starts
-  one when the head has none; it pushes no commit.
+  one when the head has none or when the pipeline failed only in a job
+  GitLab does not list, such as a trigger job. When a listed job failed
+  too (one allowed to fail aside), it retries the pipeline, which does not
+  run the trigger job again. It pushes no commit.
 - **A fix's lint** works as on GitHub ([linting a
   fix](../telegram.md#linting-a-fix)): with the repo's lint gate and a
   non-empty `reviewer.process.lint_paths`, an address or findings fix

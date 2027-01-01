@@ -26,8 +26,9 @@ Done by Cleave before the session: do not run it. The run directory holds:
 - `existing_comments.md`: the MR's notes so far, a diff note as `` - <login> `path:line` [id <id>]: <text> ``, any
   other as `- conversation, <login>: <text>`.
 - `threads.json`: the MR's unresolved discussions (its shape is in Re-check).
-- `checks.json`: the jobs of the head's pipeline, `{"checks": [{"name", "state", "word"}]}` with `state` passed,
-  failed or pending, or `{"error": "..."}`.
+- `checks.json`: the jobs of the head's pipeline, `{"checks": [{"name", "state", "word"}], "pipeline": "<status>"}`
+  with `state` passed, failed or pending, or `{"error": "..."}`. `pipeline` is GitLab's status of the whole pipeline
+  (left out when the head has none): it can be failed by a job the list leaves out, such as a trigger job.
 - `prior_comments.md`: the diff notes earlier MRs got on the files this MR changes, newest MR first; `(none)` or
   `(unavailable: ...)`.
 - `anchors.json`: the lines of the MR's diff a note can sit on (step 4).

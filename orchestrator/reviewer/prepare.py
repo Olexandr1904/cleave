@@ -174,12 +174,14 @@ def _github_failure(e: Exception) -> str:
 
 
 async def checks_json(forge, number: int) -> dict:
-    """The head's CI checks for checks.json, or {"error": ...}: the review runs without them."""
+    """The head's CI checks for checks.json, with its pipeline's own status on GitLab (it can fail in a job the
+    checks do not list), or {"error": ...}: the review runs without them."""
     try:
         state = await forge.merge_state(number)
     except Exception as e:
         return {"error": _github_failure(e)}
-    return {"checks": [{"name": c.name, "state": c.state, "word": c.word} for c in state.checks or ()]}
+    checks = [{"name": c.name, "state": c.state, "word": c.word} for c in state.checks or ()]
+    return {"checks": checks, **({"pipeline": state.pipeline} if state.pipeline else {})}
 
 
 async def prior_comments_md(forge, number: int) -> str:
