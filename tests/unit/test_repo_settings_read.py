@@ -7,7 +7,7 @@ import yaml
 import dashboard.repo_settings_redact as redact
 from config.config_loader import load_config
 from config.schemas import GitConfig, GitLabConfig, VCSConfig
-from dashboard.repo_settings import RepoSettings, _fill_ins
+from dashboard.repo_settings import RepoFileError, RepoSettings, _fill_ins
 from dashboard.repo_settings_redact import HIDDEN, redact_yaml_text
 from tests.unit.repo_settings_fixture import make_config, repo_yaml
 
@@ -811,3 +811,265 @@ def test_many_soft_hides_after_an_unclosed_flow_are_scanned_quickly(monkeypatch,
     mine, theirs = redact._scan(small), _scan_without_the_memo(monkeypatch, small)
     assert all(HIDDEN in a or HIDDEN not in b                 # whatever the line scan hides stays hidden
                for a, b in zip(mine.splitlines(), theirs.splitlines(), strict=True))
+
+
+# --- CodeRabbit fix wave ---
+
+@pytest.mark.parametrize("text,shown", [
+    ("# token:\n##   s3cr3tval\n", "# token: «hidden»\n#«hidden»\n"),
+    ("# token:\n## s3cr3tval\n", "# token: «hidden»\n#«hidden»\n"),                         # at the key's own column
+    ("# token:\n# # s3cr3tval\n", "# token: «hidden»\n# «hidden»\n"),
+    ("# token: |\n##   s3cr3tval\n###   more\n", "# token: «hidden»\n#«hidden»\n#«hidden»\n"),
+    ("# token: |\n## s3cr3tval\n## more: x\n", "# token: «hidden»\n#«hidden»\n#«hidden»\n"),  # a block's further line
+    ("# token: |\n#   s3cr3tval\n##   more\n", "# token: «hidden»\n#   «hidden»\n#«hidden»\n"),
+    ("## token:\n# # # - s3cr3tval\n", "## token: «hidden»\n# # «hidden»\n"),
+    ("#   token:\n## s3cr3tval\n", "#   token: «hidden»\n#«hidden»\n"),                      # left of the key
+    ("a:\n  # token:\n  ##  s3cr3tval\n", "a:\n  # token: «hidden»\n  #«hidden»\n"),
+])
+def test_a_commented_out_value_may_have_more_hashes_than_its_key(text, shown):
+    assert redact_yaml_text(text) == shown
+
+
+@pytest.mark.parametrize("text,shown", [
+    ("# token:\n## url: https://x\n", None),                               # a new key
+    ("# token:\n\n## A heading\n", None),                                  # not directly after it
+    ("# token: ${TOKEN}\n## A note\n", None),
+    ("# token: ''\n## A note\n", None),
+    ("# url:\n## A note\n", None),                                         # no secret's key
+    ("# token: abc\n## A note\n", "# token: «hidden»\n## A note\n"),       # its value ended on its line
+    ("# token: |\n#   abc\n## A note\n", "# token: «hidden»\n#   «hidden»\n## A note\n"),
+    ("# token:\n##   abc\n## A note\n", "# token: «hidden»\n#«hidden»\n## A note\n"),
+    ("# token:\n## abc\n## url: x\n", "# token: «hidden»\n#«hidden»\n## url: x\n"),
+])
+def test_a_comment_after_a_commented_out_value_is_kept(text, shown):
+    assert redact_yaml_text(text) == (shown or text)
+
+
+@pytest.mark.parametrize("line", ["# token:\n## s3cr3tval\n", "# token:\n", "## s3cr3tval\n", "# token: |\n\n"])
+def test_many_commented_out_values_with_more_hashes_are_scanned_quickly(line):
+    import time
+    began = time.perf_counter()
+    redact_yaml_text("# token:\n" + line * 10000)
+    assert time.perf_counter() - began < 2
+
+
+def _companion_text(config_dir, projects, text):
+    repo_yaml(config_dir).with_name("example-repo.review.md").write_text(text)
+    return _svc(config_dir, projects).read("example-project", "example-repo")
+
+
+@pytest.mark.parametrize("url", ["https://bot:s3cretPw9@gitlab.example.com/g/r.git",
+                                 "ssh://bot:s3cretPw9@gitlab.example.com/g/r.git",
+                                 "https://s3cretPw9@github.com/o/r.git"])          # a token as the user
+def test_a_companion_holding_a_url_password_is_refused(tmp_path, monkeypatch, url):
+    config_dir, projects = make_config(tmp_path, monkeypatch)
+    out = _companion_text(config_dir, projects, f"## Prepare\n\ngit clone {url}\n")
+    assert out["companions"]["review"] == {
+        "name": "example-repo.review.md", "exists": False, "text": "",
+        "refused": "it holds a password or a token, edit the file by hand"}
+    assert "s3cretPw9" not in json.dumps(out)
+
+
+@pytest.mark.parametrize("url", ["https://gitlab.example.com/g/r.git", "git@gitlab.example.com:g/r.git",
+                                 "ssh://git@gitlab.example.com/g/r.git",
+                                 "https://oauth2:${GITLAB_TOKEN}@gitlab.example.com/g/r.git"])
+def test_a_companion_holding_a_url_without_a_password_stays_editable(tmp_path, monkeypatch, url):
+    config_dir, projects = make_config(tmp_path, monkeypatch)
+    review = _companion_text(config_dir, projects, f"## Prepare\n\ngit clone {url}\n")["companions"]["review"]
+    assert review["exists"] and url in review["text"] and "refused" not in review
+
+
+def _loaded(config_dir, monkeypatch, *replacements, project="", **env):
+    """The example repo's payload with its YAML's texts replaced and `project` added to project.yaml, loaded with
+    `env` set."""
+    path = repo_yaml(config_dir)
+    for old, new in replacements:
+        assert old in path.read_text()
+        path.write_text(path.read_text().replace(old, new, 1))
+    project_yaml = config_dir / "projects" / "example-project" / "project.yaml"
+    project_yaml.write_text(project_yaml.read_text() + project)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    _, projects = load_config(str(config_dir))
+    return _svc(config_dir, projects).read("example-project", "example-repo")
+
+
+def test_a_value_derived_from_the_environment_is_withheld(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch, ('    default_branch: "main"', '    default_branch: "${PRIVATE_BRANCH}"'),
+                  ("  base_branch: develop\n", ""), ('jira_repo_label: "example-repo"', 'jira_repo_label: "${LABEL}"'),
+                  PRIVATE_BRANCH="hush-branch", LABEL="hush-label")
+    assert "hush" not in json.dumps(out)
+    assert not {"vcs.default_branch", "reviewer.base_branch", "tracker_label"} & set(out["effective"])
+    assert out["derived_refs"] == {"vcs.default_branch": "PRIVATE_BRANCH", "reviewer.base_branch": "PRIVATE_BRANCH",
+                                   "tracker_label": "LABEL"}
+
+
+def test_a_value_derived_from_a_literal_stays_visible(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch, ("  base_branch: develop\n", ""),
+                  ("vcs:\n", 'vcs:\n  gitlab:\n    default_branch: "${OTHER}"\n'), OTHER="hush")   # not its forge's
+    assert out["effective"]["vcs.default_branch"] == out["effective"]["reviewer.base_branch"] == "main"
+    assert out["effective"]["tracker_label"] == "example-repo" and out["derived_refs"] == {}
+
+
+def test_what_the_forge_decides_is_withheld_when_the_environment_names_it(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    path = repo_yaml(config_dir)
+    path.write_text('repo:\n  id: example-repo\n  enabled: true\nvcs:\n  provider: "${FORGE}"\n')
+    out = _loaded(config_dir, monkeypatch, FORGE="gitlab")
+    kinds = {"vcs.provider", "reviewer.readiness.kind", "reviewer.poster.kind", "reviewer.process.address_protected"}
+    assert not kinds & set(out["effective"]) and kinds - {"vcs.provider"} == set(out["derived_refs"])
+    assert "(GitLab)" not in out["templates"]["review"] and "gitlab.com" not in out["templates"]["review"]
+
+
+def test_a_default_the_organization_reads_from_the_environment_is_withheld(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    project_yaml = config_dir / "projects" / "example-project" / "project.yaml"
+    data = yaml.safe_load(project_yaml.read_text())
+    data["defaults"] = {"poll_interval_seconds": "${HUSH}"}
+    project_yaml.write_text(yaml.safe_dump(data))
+    out = _loaded(config_dir, monkeypatch, HUSH="hush-4242")
+    assert "hush-4242" not in json.dumps(out) and "defaults.max_parallel_builds" in out["effective"]
+
+
+def test_a_template_never_carries_a_value_from_the_environment(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch, ('    owner: "your-org"', '    owner: "${OWNER}"'), OWNER="hush-org")
+    assert "hush-org" not in json.dumps(out)
+    assert "`<<FILL: owner/repo>>` on `github.com`" in out["templates"]["review"]
+
+
+@pytest.mark.parametrize("clone_url,repo", [
+    ("https://oauth2:${GITHUB_TOKEN}@gitlab.example.com/team/app.git", "`team/app`"),   # its path is a literal
+    ("https://gitlab.example.com/${TEAM}/app.git", "`<<FILL: the project's path on GitLab>>`"),
+    ("${CLONE}", "`<<FILL: the project's path on GitLab>>`"),
+])
+def test_a_gitlab_template_reads_only_the_literal_parts(tmp_path, monkeypatch, clone_url, repo):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch,
+                  ('  provider: "github"', '  provider: "gitlab"\n  gitlab:\n    url: "${GITLAB_URL}"\n'
+                                           '    project_id: "${PROJECT}"'),
+                  ("https://${GITHUB_TOKEN}@github.com/your-org/your-repo.git", clone_url),
+                  GITLAB_URL="https://hush.example.com", PROJECT="hush/app", TEAM="hush", CLONE="git@h:hush/x.git")
+    assert "hush" not in json.dumps(out)
+    assert f"{repo} on `<<FILL: the GitLab host>>`" in out["templates"]["review"]
+
+
+@pytest.mark.parametrize("clone_url", [
+    "https://bot:s3cr/etPw9@gitlab.example.com/team/app.git",   # a raw `/` ends the host early
+    "bot:s3cretPw9@gitlab.example.com/team/app.git",             # no scheme
+])
+def test_a_fill_in_never_carries_a_url_credential(clone_url):
+    vcs = VCSConfig(provider="gitlab", gitlab=GitLabConfig(url="https://bot:s3cr/etPw9@gitlab.example.com",
+                                                           project_id="42"))
+    fills = _fill_ins(vcs, GitConfig(clone_url=clone_url))
+    assert fills["{repo}"] == "<<FILL: the project's path on GitLab>>" and fills["{host}"] == "<<FILL: the GitLab host>>"
+
+
+def test_a_companion_says_whether_the_running_daemon_reads_it(tmp_path, monkeypatch):
+    config_dir, projects = make_config(tmp_path, monkeypatch)
+    path = repo_yaml(config_dir)
+    path.write_text(path.read_text().replace("  process:\n", "  process:\n    doc_file: example-repo.review.md\n", 1))
+    before = _svc(config_dir, projects).read("example-project", "example-repo")["companions"]
+    assert before["review"]["live"] is False and before["address"]["live"] is False   # named on disk only
+    _, projects = load_config(str(config_dir))
+    after = _svc(config_dir, projects).read("example-project", "example-repo")["companions"]
+    assert after["review"]["live"] is True and after["address"]["live"] is False
+
+
+# --- the second review: one mask for everything sent ---
+
+FAKE = "FAKEfake0123456789"
+GHP = "gh" + "p_" + FAKE              # built from pieces: no secret scanner reads one in this file
+
+
+def test_a_literal_secret_reused_through_an_anchor_is_hidden(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch,
+                  ('    token: "${GITHUB_TOKEN}"', '    token: &gh plain-old-literal'),
+                  ('    owner: "your-org"', '    owner: *gh'),
+                  ('    helper_scripts: ["tools/review/*.py"]', '    helper_scripts: [*gh, "x plain-old-literal y"]'),
+                  ('jira_repo_label: "example-repo"', 'jira_repo_label: *gh\nnotes: {a: *gh}'))
+    assert "plain-old-literal" not in json.dumps(out)
+    assert out["values"]["vcs.github.owner"] == HIDDEN
+    assert out["values"]["reviewer.process.helper_scripts"] == [HIDDEN, f"x {HIDDEN} y"]
+    assert out["unknown"] == [{"path": "notes", "text": f"notes:\n  a: {HIDDEN}\n"}]
+    assert "tracker_label" in out["effective"] and out["effective"]["tracker_label"] == HIDDEN
+
+
+def test_a_short_literal_secret_is_hidden_only_as_a_whole_value(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch,
+                  ('    token: "${GITHUB_TOKEN}"', '    token: &gh rev'), ('    owner: "your-org"', '    owner: *gh'),
+                  ("parallelism:\n", 'notes: [*gh, "a rev b"]\nparallelism:\n'))
+    assert out["values"]["vcs.github.owner"] == HIDDEN
+    assert out["values"]["reviewer.process.run_dir"] == "tools/review/runs/PR_{pr}"      # an ordinary word keeps it
+    assert out["unknown"] == [{"path": "notes", "text": f"notes:\n- {HIDDEN}\n- a rev b\n"}]
+
+
+def test_a_token_shape_is_hidden_in_every_value(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch,
+                  ('  run_command: "./gradlew detekt"', f'  run_command: "GITHUB_TOKEN={FAKE} ./gradlew detekt"'),
+                  ('    helper_scripts: ["tools/review/*.py"]',
+                   f'    helper_scripts: ["PRIVATE-TOKEN: {FAKE}", "https://h.invalid/x?private_token={FAKE}", "a.py"]'),
+                  ("parallelism:\n", f"old: {GHP}\ntokens: [{FAKE}]\nauthorization: {FAKE}\nparallelism:\n"))
+    assert FAKE not in json.dumps(out)
+    assert out["values"]["linting.run_command"] == f"GITHUB_TOKEN={HIDDEN} ./gradlew detekt"
+    assert out["values"]["reviewer.process.helper_scripts"] == [
+        f"PRIVATE-TOKEN: {HIDDEN}", f"https://h.invalid/x?private_token={HIDDEN}", "a.py"]
+
+
+def test_a_key_that_holds_a_token_is_named_hidden_and_edited_by_hand(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    out = _loaded(config_dir, monkeypatch, ("parallelism:\n", f"{GHP}: 1\nparallelism:\n"))
+    assert out["unknown"] == [{"path": HIDDEN, "text": f"{HIDDEN}: 1\n", "by_hand": True}]
+
+
+def test_what_is_no_secret_stays_in_the_payload(tmp_path, monkeypatch):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    sha, uuid = "9bd8a3f0c1d2e3f405162738495a6b7c8d9e0f12", "123e4567-e89b-12d3-a456-426614174000"
+    out = _loaded(config_dir, monkeypatch, ('    helper_scripts: ["tools/review/*.py"]',
+                                            f'    helper_scripts: ["{sha}", "{uuid}", "/opt/tools/check.py"]'))
+    assert out["values"]["reviewer.process.helper_scripts"] == [sha, uuid, "/opt/tools/check.py"]
+    assert out["values"]["git.clone_url"] == "https://${GITHUB_TOKEN}@github.com/your-org/your-repo.git"
+
+
+@pytest.mark.parametrize("text,shown", [
+    (f'token: "${{VAR}}"  # was {GHP}\n', f'token: "${{VAR}}"  # was {HIDDEN}\n'),
+    (f"# export GITHUB_TOKEN={GHP}\n", f"# export GITHUB_TOKEN={HIDDEN}\n"),
+    ("tokens: [abc]\n", f"tokens: {HIDDEN}\n"), ("authorization: abc\n", f"authorization: {HIDDEN}\n"),
+    (f'a: "gh\\x70_{FAKE}"\n', f"a: {HIDDEN}\n"),                         # an escape
+    (f"a: 'it''s {GHP}'\n", f"a: {HIDDEN}\n"),
+    ("max_total_tokens: 5\n", None), ("a: 9bd8a3f0c1d2e3f405162738495a6b7c8d9e0f12\n", None),
+])
+def test_the_yaml_text_is_masked(text, shown):
+    assert redact_yaml_text(text) == (shown or text)
+
+
+def test_a_date_or_a_number_json_cannot_hold_is_sent_as_text(tmp_path, monkeypatch):
+    config_dir, projects = make_config(tmp_path, monkeypatch)
+    path = repo_yaml(config_dir)
+    path.write_text(path.read_text().replace('    owner: "your-org"', "    owner: 2024-01-02")
+                    .replace("  quiet_minutes: 30", "  quiet_minutes: .inf"))
+    values = _svc(config_dir, projects).read("example-project", "example-repo")["values"]
+    assert values["vcs.github.owner"] == "2024-01-02\n" and values["reviewer.quiet_minutes"] == ".inf\n"
+
+
+@pytest.mark.parametrize("value", ["2024-13-45", "!!int x", "!!bool x", "!!timestamp x", '!!int ""'])
+def test_a_value_yaml_cannot_build_makes_the_file_unreadable_not_a_crash(tmp_path, monkeypatch, value):
+    config_dir, projects = make_config(tmp_path, monkeypatch)
+    path = repo_yaml(config_dir)
+    path.write_text(path.read_text() + f"x: {value}\n")
+    with pytest.raises(RepoFileError, match="is not valid YAML: edit it by hand"):
+        _svc(config_dir, projects).read("example-project", "example-repo")
+
+
+@pytest.mark.parametrize("text", [f"## Prepare\n\nuse {GHP}\n", "## Prepare\n\ncurl -H 'X: file-literal-0'\n"])
+def test_a_companion_holding_a_token_or_a_literal_of_the_yaml_is_refused(tmp_path, monkeypatch, text):
+    config_dir, _ = make_config(tmp_path, monkeypatch)
+    repo_yaml(config_dir).with_name("example-repo.review.md").write_text(text)
+    out = _loaded(config_dir, monkeypatch, ('    token: "${GITHUB_TOKEN}"', '    token: file-literal-0'))
+    assert out["companions"]["review"]["refused"] == "it holds a password or a token, edit the file by hand"
+    assert GHP not in json.dumps(out) and "file-literal-0" not in json.dumps(out)

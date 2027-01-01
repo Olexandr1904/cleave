@@ -419,3 +419,215 @@ def test_a_url_whose_user_holds_an_at_sign_is_shown_hidden_and_never_saved_back(
     assert r.status_code == 422 and r.json()["problems"] == [
         {"path": "git.clone_url", "message": "a hidden value cannot be saved; type the real value or a ${VAR} reference"}]
     assert path.read_bytes() == before
+
+
+# --- CodeRabbit fix wave ---
+
+@pytest.mark.parametrize("appears", ["a file", "a dangling link"])
+def test_a_newly_named_companion_that_appears_during_the_check_is_never_replaced(tmp_path, monkeypatch, appears):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    new = (config_dir / YAML).with_name("new.review.md")
+    before = (config_dir / YAML).read_bytes()
+
+    async def create_by_hand_meanwhile(staging, env_path, *, repo_root):
+        if appears == "a file":
+            new.write_text("# by hand\n")
+        else:
+            new.symlink_to("nowhere.md")
+        return {"success": True}
+
+    changes = [{"path": "reviewer.process.doc_file", "op": "set", "value": "new.review.md"}]
+    body = _body(client, changes, files={"review": "## Prepare\n\nfrom the page\n"})
+    monkeypatch.setattr(rs, "check_config", create_by_hand_meanwhile)
+    r = client.put(URL, json=body)
+    assert r.status_code == 409 and r.json() == {"error": "the file changed since this page loaded", "stale": True}
+    assert new.is_symlink() if appears != "a file" else new.read_text() == "# by hand\n"
+    assert (config_dir / YAML).read_bytes() == before and not (config_dir / ".backups").exists()
+
+
+def test_a_yaml_edited_at_its_unended_end_is_refused_when_another_value_would_change(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    path = config_dir / YAML
+    path.write_text("repo:\n  id: example-repo\npr_description_template: |\n  A template")      # no final newline
+    before = path.read_bytes()
+    r = client.put(URL, json=_body(client, [{"path": "reviewer.quiet_minutes", "op": "set", "value": 45}]))
+    assert r.status_code == 409 and r.json()["error"].startswith("edit this key in the file by hand: ")
+    assert path.read_bytes() == before
+
+
+# --- the second review ---
+
+FAKE = "FAKEfake0123456789"
+GHP = "gh" + "p_" + FAKE              # built from pieces: no secret scanner reads one in this file
+
+
+def test_a_mask_is_never_written_to_disk(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    path = repo_yaml(config_dir)
+    path.write_text(path.read_text().replace('helper_scripts: ["tools/review/*.py"]', f'helper_scripts: ["{GHP}", a.py]')
+                    .replace('threads_command: ["python3"', f'threads_command: ["PRIVATE-TOKEN: {FAKE}", "python3"'))
+    page = client.get(URL).json()["values"]
+    before = path.read_bytes()
+    for field, new in (("reviewer.process.helper_scripts", "b.py"), ("reviewer.readiness.threads_command", "more")):
+        assert "«hidden»" in page[field][0]
+        r = client.put(URL, json=_body(client, [{"path": field, "op": "set", "value": [*page[field], new]}],
+                                       confirm_privileged=True))
+        assert r.status_code == 422 and [p["path"] for p in r.json()["problems"]] == [field]
+        assert path.read_bytes() == before
+    r = client.put(URL, json=_body(client, [{"path": "reviewer.quiet_minutes", "op": "set", "value": 45}]))
+    assert r.status_code == 200 and GHP in path.read_text() and f"PRIVATE-TOKEN: {FAKE}" in path.read_text()
+    assert "«hidden»" not in path.read_text()
+
+
+def test_the_log_never_names_a_key_that_is_a_token(tmp_path, monkeypatch, caplog):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    path = repo_yaml(config_dir)
+    path.write_text(path.read_text() + f"{GHP}: 1\n")
+    with caplog.at_level(logging.INFO):
+        r = client.put(URL, json=_body(client, [{"path": GHP, "op": "unset"}]))
+    assert r.status_code == 200 and "unset «hidden»" in caplog.text and FAKE not in caplog.text + r.text
+
+
+def _quiet(client, minutes):
+    r = client.put(URL, json=_body(client, [{"path": "reviewer.quiet_minutes", "op": "set", "value": minutes}]))
+    assert r.status_code == 200, r.json()
+    return r.json()["backup"]
+
+
+def test_backup_directories_are_the_owners_only(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    repo_yaml(config_dir).chmod(0o640)
+    old_mask = os.umask(0o022)
+    try:
+        folder = config_dir / _quiet(client, 45)
+    finally:
+        os.umask(old_mask)
+    dirs = [config_dir / ".backups", config_dir / ".backups" / "repo-settings", folder,
+            *(p for p in folder.rglob("*") if p.is_dir())]
+    assert [oct(d.stat().st_mode & 0o777) for d in dirs] == [oct(0o700)] * len(dirs)
+    [copy] = folder.rglob("example-repo.yaml")
+    assert copy.stat().st_mode & 0o777 == 0o640
+
+
+def test_an_earlier_backup_directory_becomes_the_owners_only(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    ours = config_dir / ".backups" / "repo-settings"
+    ours.mkdir(parents=True)
+    ours.chmod(0o755)
+    _quiet(client, 45)
+    assert ours.stat().st_mode & 0o777 == 0o700
+
+
+def test_the_newest_50_backups_are_kept(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    ours = config_dir / ".backups" / "repo-settings"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    stamps = [f"20240101T0000{n:02d}Z" for n in range(50)] + ["20240101T000003Z-2", "20240101T000003Z-10"]
+    for name in (*stamps, "by-hand", "20240101", "20240101T000000Z.old"):
+        (ours / name / "sub").mkdir(parents=True)
+    (ours / "20230101T000000Z").symlink_to(outside)                 # a link with a stamp's name
+    (ours / "20230101T000001Z").write_text("a file")
+    made = os.path.basename(_quiet(client, 45))
+    left = {p.name for p in ours.iterdir()}
+    assert left == {made, *stamps[3:], "by-hand", "20240101", "20240101T000000Z.old", "20230101T000000Z",
+                    "20230101T000001Z"}                                          # 50 of ours, and what is not
+    assert (outside / "keep").exists()
+
+
+def test_the_saves_of_one_second_are_pruned_in_their_order(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    ours = config_dir / ".backups" / "repo-settings"
+    for name in ("20240101T000000Z", *(f"20240101T000000Z-{n}" for n in range(2, 53))):
+        (ours / name).mkdir(parents=True)
+    made = os.path.basename(_quiet(client, 45))
+    assert {p.name for p in ours.iterdir()} == {made, *(f"20240101T000000Z-{n}" for n in range(4, 53))}
+
+
+def test_nothing_is_pruned_through_a_linked_backup_directory(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    for n in range(60):
+        (elsewhere / f"20240101T0000{n:02d}Z").mkdir(parents=True)
+    (config_dir / ".backups").mkdir()
+    (config_dir / ".backups" / "repo-settings").symlink_to(elsewhere)
+    _quiet(client, 45)
+    assert len(list(elsewhere.iterdir())) == 61
+
+
+def test_a_failed_prune_is_logged_and_the_save_stands(tmp_path, monkeypatch, caplog):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    ours = config_dir / ".backups" / "repo-settings"
+    for n in range(55):
+        (ours / f"20240101T0000{n:02d}Z").mkdir(parents=True)
+    real = rs.shutil.rmtree
+
+    def refuse(path, *args, **kw):
+        if "repo-settings" in str(path):
+            raise OSError(13, "Permission denied")
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(rs.shutil, "rmtree", refuse)
+    _quiet(client, 45)
+    assert "old backups" in caplog.text and "quiet_minutes: 45" in repo_yaml(config_dir).read_text()
+
+
+def test_a_refused_save_prunes_nothing(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    ours = config_dir / ".backups" / "repo-settings"
+    for n in range(60):
+        (ours / f"20240101T0000{n:02d}Z").mkdir(parents=True)
+    r = client.put(URL, json=_body(client, [{"path": "reviewer.quiet_minutes", "op": "set", "value": "x"}]))
+    assert r.status_code == 422 and len(list(ours.iterdir())) == 60
+
+
+def test_a_write_is_synced_before_and_after_the_replace(tmp_path, monkeypatch):
+    import stat
+    steps, fsync, replace = [], os.fsync, os.replace
+    monkeypatch.setattr(rs.os, "fsync", lambda fd: (steps.append(
+        "dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else f"file of {os.fstat(fd).st_size}"), fsync(fd)))
+    monkeypatch.setattr(rs.os, "replace", lambda a, b: (steps.append("replace"), replace(a, b)))
+    write_atomic(tmp_path / "x.yaml", "a: 1\n", 0o600)
+    assert steps == ["file of 5", "replace", "dir"]
+
+
+# --- the wave's review ---
+
+@pytest.mark.parametrize("seam", ["_section_problems", "_diff"])
+def test_a_companion_made_by_hand_while_the_plan_is_made_is_never_replaced(tmp_path, monkeypatch, seam):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    new = (config_dir / YAML).with_name("new.review.md")
+    body = _body(client, [{"path": "reviewer.process.doc_file", "op": "set", "value": "new.review.md"}],
+                 files={"review": "## Prepare\n\nfrom the page\n"})
+    original = getattr(rs, seam)
+
+    def create_by_hand_meanwhile(*args):
+        new.write_text("# by hand\n")
+        return original(*args)
+
+    monkeypatch.setattr(rs, seam, create_by_hand_meanwhile)
+    r = client.put(URL, json=body)
+    assert r.status_code == 409 and r.json()["stale"] is True and new.read_text() == "# by hand\n"
+
+
+def test_a_hidden_item_after_a_secret_option_is_never_written_to_disk(tmp_path, monkeypatch):
+    client, _, config_dir = _client(tmp_path, monkeypatch)
+    path = repo_yaml(config_dir)
+    path.write_text(path.read_text().replace('threads_command: ["python3"', 'threads_command: ["--token", "abc", "python3"'))
+    shown = client.get(URL).json()["values"]["reviewer.readiness.threads_command"]
+    assert shown[:3] == ["--token", "«hidden»", "python3"]
+    before = path.read_bytes()
+    r = client.put(URL, json=_body(client, [{"path": "reviewer.readiness.threads_command", "op": "set",
+                                             "value": [*shown, "more"]}], confirm_privileged=True))
+    assert r.status_code == 422 and path.read_bytes() == before
+    r = client.put(URL, json=_body(client, [{"path": "reviewer.quiet_minutes", "op": "set", "value": 45}]))
+    assert r.status_code == 200 and '["--token", "abc", "python3"' in path.read_text()
+
+
+def test_the_running_commands_secret_is_hidden_after_the_file_drops_it(tmp_path, monkeypatch):
+    client, svc, _ = _client(tmp_path, monkeypatch)
+    repo_cfg = svc.projects()["example-project"].repos["example-repo"]
+    repo_cfg.skill_flow.gates = {"test": ["y.py", "--password", "def"]}
+    page = client.get(URL).json()
+    assert page["effective"]["skill_flow.gates"] == "test:\n- y.py\n- --password\n- «hidden»\n"

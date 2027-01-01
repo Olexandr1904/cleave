@@ -4,17 +4,22 @@ with templates to start them from — and the plan of a change set (5.4 steps 2-
 save writes (steps 7-9).
 
 No secret value leaves this module (spec 5.7). A secret key the file holds as a literal goes out as
-{"masked": true}, every YAML text goes out redacted (`redact_yaml_text`), a URL's credentials are hidden in every
-value, and a value the loader took from the environment goes out only as its variable's name (`env_refs`)."""
+{"masked": true}, every other text goes out through one mask (`_mask`: the literals the YAML holds under secret keys, a
+URL's credentials, the shapes of tokens), a YAML text through `redact_yaml_text` too, and a value the loader took from
+the environment, or derived from one it took there, goes out only as its variable's name (`env_refs`,
+`derived_refs`). A companion file that holds a secret is not shown or written at all. No mask is ever saved
+(`_holds_hidden`)."""
 from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import dataclasses
 import difflib
 import functools
 import hashlib
 import logging
+import math
 import os
 import re
 import shutil
@@ -30,8 +35,10 @@ import yaml
 from config.environment_file import FILL_MARK
 from config.repo_fields import ENV_REF, FieldSpec, check_value, field_by_path, repo_fields
 from config.schemas import GitConfig, LoadedProject, ProjectConfig, RepoConfig, VCSConfig
-from config.yaml_edit import Change, YamlEditError, apply_changes
-from dashboard.repo_settings_redact import HIDDEN, _redact_urls, redact_yaml_text
+from config.secret_text import HIDDEN, Mask, option_secret
+from config.url_host import url_host
+from config.yaml_edit import Change, YamlEditError, apply_changes, read_yaml
+from dashboard.repo_settings_redact import redact_yaml_text, secret_literals
 from orchestrator.reviewer.prepare import section_text
 from orchestrator.setup.write import SETTINGS_STAGING, STAGING, check_config
 
@@ -39,9 +46,13 @@ logger = logging.getLogger(__name__)
 
 STALE = "the file changed since this page loaded"
 _BACKUPS = Path(".backups") / "repo-settings"
+_BACKUPS_KEPT = 50
+_BACKUP_STAMP = re.compile(r"([0-9]{8}T[0-9]{6}Z)(?:-([0-9]+))?")   # a backup folder's name (`_back_up`)
 # Never copied into the settings staging dir: the wizard's staging, the backups, a staging dir left behind.
 _NOT_STAGED = (STAGING, ".backups", SETTINGS_STAGING)
 _HIDDEN_VALUE = "a hidden value cannot be saved; type the real value or a ${VAR} reference"
+_HIDDEN_CHANGE = "The hidden part changes."   # the page says it too (repo-settings.js)
+_TOO_DEEP = "a value is nested too deeply to be edited here: edit the file by hand"
 
 # The companion files beside a repo's YAML: the key that names each, and the suffix of its conventional name (after
 # the YAML's stem) when that key is unset.
@@ -53,7 +64,8 @@ COMPANIONS = {
 _TEMPLATES = Path("config/companion_templates")
 _ENVIRONMENT_TEMPLATE = Path("plugins/cleave/skills/fix-this/environment.example.md")
 
-# What _redact_urls leaves of a URL's credentials: `://***@` or `://user:***@`, the user holding an `@` too.
+_MASKED = re.compile(rf"{HIDDEN}|\*\*\*")   # what a mask leaves of what it hides
+# What redact_urls leaves of a URL's credentials: `://***@` or `://user:***@`, the user holding an `@` too.
 _HIDDEN_URL = re.compile(r"://(?:[^\s/?#]*:)?\*\*\*@")
 _PATH = re.compile(r"[^.\x00-\x1f\x7f]+(?:\.[^.\x00-\x1f\x7f]+)*")   # dotted, no empty segment, no control character
 
@@ -62,12 +74,40 @@ class RepoFileError(Exception):
     """The repo's YAML cannot be read as the page needs it. The message names the file, never its text."""
 
 
-def _yaml_text(value: Any) -> str:
-    """`value` as the text of a YAML editor (block style, keys in their order), redacted; "" for nothing."""
+def _mask(repo_cfg: RepoConfig, *texts: str) -> Mask:
+    """The mask of all that is sent about a repo: the literals its YAML's `texts` hold under secret keys, and the
+    secrets the running config holds for it, in its secret keys and after a secret's option in its commands."""
+    literals: set[str] = set()
+    for spec in repo_fields():
+        value = functools.reduce(getattr, spec.path.split("."), repo_cfg)
+        if not spec.secret:
+            literals |= _option_values(_plain(value))
+        elif isinstance(value, str):
+            literals.add(value)
+    return Mask(literals.union(*map(secret_literals, texts)))
+
+
+def _option_values(value: Any) -> set[str]:
+    """Each item that follows a secret's option (`option_secret`) in a list of `value`, plain data."""
+    if isinstance(value, dict):
+        return set().union(*map(_option_values, value.values()))
+    if not isinstance(value, list):
+        return set()
+    return {item for option, item in zip(value, value[1:]) if isinstance(option, str) and isinstance(item, str)
+            and option_secret(option, item)}.union(*map(_option_values, value))
+
+
+def _dumped(value: Any) -> str:
+    """`value` as the text of a YAML editor (block style, keys in their order), as it is; "" for nothing."""
     if value is None:
         return ""
     text = yaml.safe_dump(value, sort_keys=False, allow_unicode=True, default_flow_style=False, width=float("inf"))
-    return redact_yaml_text(text.removesuffix("...\n"))   # a scalar's document end
+    return text.removesuffix("...\n")   # a scalar's document end
+
+
+def _yaml_text(value: Any, mask: Mask = Mask()) -> str:
+    """`_dumped(value)`, redacted."""
+    return redact_yaml_text(_dumped(value), mask)
 
 
 def _plain(value: Any) -> Any:
@@ -81,19 +121,22 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _sent(spec: FieldSpec, value: Any) -> Any:
+def _json_scalar(value: Any) -> bool:
+    """Whether JSON holds the value as it is: not a mapping, a list, a date, an infinity."""
+    return value is None or isinstance(value, (str, int)) or isinstance(value, float) and math.isfinite(value)
+
+
+def _sent(spec: FieldSpec, value: Any, mask: Mask) -> Any:
     """A value of `spec` as the page gets it: a literal secret masked, a `yaml` value as its text, a `lines` or `argv`
-    value as a list; URL credentials hidden throughout. A value not of its field's shape (a mapping, a list for a
-    scalar, a nested list item) goes out as its redacted YAML text, never as it is."""
+    value as a list; what `mask` hides hidden throughout. A value not of its field's shape (a mapping, a list for a
+    scalar, a nested list item, a date) goes out as its redacted YAML text, never as it is."""
     if spec.secret and not (value in (None, "") or isinstance(value, str) and ENV_REF.fullmatch(value)):
         return {"masked": True}
-    if spec.type == "yaml" or isinstance(value, dict) or isinstance(value, list) and (
-            spec.type not in ("lines", "argv") or any(isinstance(item, (dict, list)) for item in value)):
-        return _yaml_text(value)
-    if spec.type in ("lines", "argv"):
-        items = value if isinstance(value, list) else [] if value is None else [value]
-        return [_redact_urls(item) if isinstance(item, str) else item for item in items]
-    return _redact_urls(value) if isinstance(value, str) else value
+    a_list = spec.type in ("lines", "argv")
+    items = value if a_list and isinstance(value, list) else [] if a_list and value is None else [value]
+    if spec.type == "yaml" or not all(map(_json_scalar, items)):
+        return _yaml_text(value, mask)
+    return [mask.scalar(item) for item in items] if a_list else mask.scalar(value)
 
 
 def _field_json(spec: FieldSpec) -> dict:
@@ -110,40 +153,66 @@ def _sections() -> frozenset[str]:
                      for n in range(1, len(parts)))
 
 
-def _split(data: dict) -> tuple[dict[str, Any], list[dict]]:
+def _split(data: dict, mask: Mask = Mask()) -> tuple[dict[str, Any], list[dict]]:
     """The catalogue paths a parsed repo YAML sets, each with its value as written, and every other key it sets as
     {path, text}, the text that key's redacted YAML. A key that is not text, or that holds a `.` (`reviewer.enabled:
-    true` written flat), is one the loader never reads as nested keys and no dotted path names: it is unknown with
-    `by_hand: true`, to be edited in the file by hand."""
+    true` written flat), is one the loader never reads as nested keys and no dotted path names, and one that `mask`
+    hides a part of cannot be named to the page: either is unknown with `by_hand: true`, to be edited in the file by
+    hand."""
     values: dict[str, Any] = {}
     unknown: list[dict] = []
 
     def walk(mapping: dict, prefix: str) -> None:
         for key, value in mapping.items():
             path = f"{prefix}{key}"
-            if not isinstance(key, str) or "." in key:
-                unknown.append({"path": path, "text": _yaml_text({key: value}), "by_hand": True})
+            if not isinstance(key, str) or "." in key or mask.text(path) != path:
+                unknown.append({"path": mask.text(path), "text": _yaml_text({key: value}, mask), "by_hand": True})
             elif field_by_path(path) is not None:
                 values[path] = value
             elif path in _sections() and isinstance(value, dict):
                 walk(value, f"{path}.")
             elif not (path in _sections() and value is None):   # an empty section sets nothing
-                unknown.append({"path": path, "text": _yaml_text({key: value})})
+                unknown.append({"path": path, "text": _yaml_text({key: value}, mask)})
 
     walk(data, "")
     return values, unknown
 
 
-def _effective(repo_cfg: RepoConfig, values: dict[str, Any]) -> dict[str, Any]:
+def _derived_refs(repo_cfg: RepoConfig, project: ProjectConfig | None) -> dict[str, str]:
+    """Each path whose running value the loader derived from one it took from the environment, with that variable's
+    name; `env_refs` names only the keys the YAML itself writes as `${NAME}`. A value counts as derived when it is its
+    source's: the branch and the prefix of the forge's block, the reviewer's base branch from the repo's, the tracker
+    label from the old key, what an omitted key takes from the forge, and the organization's `defaults`."""
+    refs, out = repo_cfg.env_refs, {}
+
+    def running(path: str) -> Any:
+        return functools.reduce(getattr, path.split("."), repo_cfg)
+
+    forge = "github" if repo_cfg.vcs.provider == "github" else "gitlab"
+    for path, source in (("vcs.default_branch", f"vcs.{forge}.default_branch"),
+                         ("vcs.branch_prefix", f"vcs.{forge}.branch_prefix"),
+                         ("reviewer.base_branch", "vcs.default_branch"), ("tracker_label", "jira_repo_label")):
+        name = out.get(source) or refs.get(source)
+        if name and path not in refs and running(path) == running(source):
+            out[path] = name
+    if "vcs.provider" in refs:
+        out |= {spec.path: refs["vcs.provider"] for spec in repo_fields() if spec.forge_defaults}
+    if project is not None and repo_cfg.defaults is project.defaults:   # the repo's YAML sets none
+        out |= {path: name for path, name in project.env_refs.items() if path.startswith("defaults.")}
+    return out
+
+
+def _effective(repo_cfg: RepoConfig, values: dict[str, Any], derived: dict[str, str], mask: Mask) -> dict[str, Any]:
     """For each catalogue path the file does not set, the value the running daemon uses. Never a secret's, an ignored
     key's (the project's, which the page does not show), or one the loader took from the environment (`env_refs`
-    names its variable)."""
+    names its variable) or derived from one (`derived`)."""
     out = {}
+    refs = [*repo_cfg.env_refs, *derived]
     for spec in repo_fields():
         if spec.path in values or spec.secret or spec.ignored or any(
-                ref == spec.path or ref.startswith(f"{spec.path}.") for ref in repo_cfg.env_refs):
+                ref == spec.path or ref.startswith(f"{spec.path}.") for ref in refs):
             continue
-        out[spec.path] = _sent(spec, _plain(functools.reduce(getattr, spec.path.split("."), repo_cfg)))
+        out[spec.path] = _sent(spec, _plain(functools.reduce(getattr, spec.path.split("."), repo_cfg)), mask)
     return out
 
 
@@ -176,19 +245,22 @@ def companion_refusal(name: str) -> str:
     return ""
 
 
-def _file_refusal(file: Path) -> str:
+def _file_refusal(file: Path, mask: Mask | None = None) -> str:
     """Why an existing companion file is never read or written, "" when it may be: a link (it may point anywhere),
-    anything but a regular file, and a file that is not UTF-8 text (the page could not show it, and a save would
-    rewrite bytes the operator never saw)."""
+    anything but a regular file, a file that is not UTF-8 text (the page could not show it, and a save would rewrite
+    bytes the operator never saw), and, with `mask`, a file that holds a secret (shown masked, a save would write the
+    mask)."""
     if file.is_symlink():
         return "a symbolic link"
     if file.exists() and not file.is_file():
         return "not a regular file"
     if file.is_file():
         try:
-            file.read_bytes().decode("utf-8")
+            text = file.read_bytes().decode("utf-8")
         except UnicodeDecodeError:
             return "not UTF-8 text"
+        if mask is not None and mask.in_document(text):
+            return "it holds a password or a token, edit the file by hand"
     return ""
 
 
@@ -201,19 +273,26 @@ def _companion_names(yaml_path: Path, values: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _companions(yaml_path: Path, values: dict[str, Any]) -> dict[str, dict]:
-    """Each companion's {name, exists, text}: the name the YAML sets, else the conventional one; the text with LF line
-    ends, as a textarea holds it. A name
-    `companion_refusal` refuses, or a file `_file_refusal` refuses, is never read: it gives {name, exists: false,
-    text: "", refused: <why>} (the loader checks the names only while the reviewer is on)."""
+def _live_companion(repo_cfg: RepoConfig, key: str, file: Path) -> bool:
+    """Whether the running config names `file` as its companion `key`: a job reads the file as it is then, so an edit
+    of it needs no restart."""
+    running = functools.reduce(getattr, COMPANIONS[key][0].split("."), repo_cfg)
+    return isinstance(running, str) and bool(running) and file.parent / running == file
+
+
+def _companions(repo_cfg: RepoConfig, yaml_path: Path, values: dict[str, Any], mask: Mask) -> dict[str, dict]:
+    """Each companion's {name, exists, text, live}: the name the YAML sets, else the conventional one; the text with LF
+    line ends, as a textarea holds it; whether the running daemon reads the file (`_live_companion`). A name
+    `companion_refusal` refuses, or a file `_file_refusal` refuses, gives no text: {name, exists: false, text: "",
+    refused: <why>} (the loader checks the names only while the reviewer is on)."""
     out = {}
     for key, name in _companion_names(yaml_path, values).items():
         file = yaml_path.parent / name
-        if refused := companion_refusal(name) or _file_refusal(file):
-            out[key] = {"name": name, "exists": False, "text": "", "refused": refused}
+        if refused := companion_refusal(name) or _file_refusal(file, mask):
+            out[key] = {"name": mask.text(name), "exists": False, "text": "", "refused": refused}
             continue
         exists = file.is_file()
-        out[key] = {"name": name, "exists": exists,
+        out[key] = {"name": mask.text(name), "exists": exists, "live": _live_companion(repo_cfg, key, file),
                     "text": _companion_text(file).replace("\r\n", "\n") if exists else ""}
     return out
 
@@ -247,20 +326,37 @@ def _page_version(yaml_path: Path, raw: bytes, values: dict[str, Any]) -> str:
     return digest.hexdigest()
 
 
-def _fill_ins(vcs: VCSConfig, git: GitConfig) -> dict[str, str]:
+def _fill_ins(vcs: VCSConfig, git: GitConfig, refs: Iterable[str] = (), clone_url: Any = None,
+              mask: Mask = Mask()) -> dict[str, str]:
     """A review or address template's fill-ins for a repo: its forge, its path there, its host. One the config does
-    not give is left as a FILL mark, which the document cannot be saved with."""
+    not give is left as a FILL mark, which the document cannot be saved with; so is one read from the environment
+    (`refs`, the paths written as `${NAME}`) and one that would hold a piece of a URL's credentials or anything `mask`
+    hides. A `git.clone_url` among `refs` is read as the YAML writes it (`clone_url`): its path may be a literal."""
+
+    def shown(value: str, what: str) -> str:
+        safe = value and "@" not in value and "${" not in value and mask.text(value) == value
+        return value if safe else f"<<FILL: {what}>>"
+
+    if "vcs.provider" in refs:
+        return {"{forge}": "<<FILL: GitHub or GitLab>>", "{repo}": "<<FILL: the repo's path there>>",
+                "{host}": "<<FILL: its host>>"}
     if vcs.provider == "gitlab":
-        project = str(vcs.gitlab.project_id or "")   # a YAML number reads as an int
-        url = git.clone_url
+        project = "" if "vcs.gitlab.project_id" in refs else str(vcs.gitlab.project_id or "")   # a number: an int
+        url = git.clone_url if "git.clone_url" not in refs else clone_url if isinstance(clone_url, str) else ""
         # A URL without a scheme is scp-like (`git@host:team/app.git`): the path follows the host's colon.
-        path = project if project and not project.isdigit() else (
-            url.split(":", 1)[1] if "://" not in url and ":" in url else urlsplit(url).path)
+        try:
+            path = project if project and not project.isdigit() else (
+                url.split(":", 1)[1] if "://" not in url and ":" in url else urlsplit(url).path)
+        except ValueError:   # a bracket that does not close
+            path = ""
+        forge_url = "" if "vcs.gitlab.url" in refs else vcs.gitlab.url or "https://gitlab.com"
+        host = urlsplit(forge_url).hostname if url_host(forge_url) else ""   # url_host: no piece of a password
         return {"{forge}": "GitLab",
-                "{repo}": path.strip("/").removesuffix(".git") or "<<FILL: the project's path on GitLab>>",
-                "{host}": urlsplit(vcs.gitlab.url or "https://gitlab.com").hostname or "<<FILL: the GitLab host>>"}
+                "{repo}": shown(path.strip("/").removesuffix(".git"), "the project's path on GitLab"),
+                "{host}": shown(host or "", "the GitLab host")}
     owner, name = vcs.github.owner, vcs.github.repo
-    return {"{forge}": "GitHub", "{repo}": f"{owner}/{name}" if owner and name else "<<FILL: owner/repo>>",
+    literal = owner and name and not {"vcs.github.owner", "vcs.github.repo"} & set(refs)
+    return {"{forge}": "GitHub", "{repo}": shown(f"{owner}/{name}" if literal else "", "owner/repo"),
             "{host}": "github.com"}
 
 
@@ -275,13 +371,15 @@ def _load(path: Path, name: str) -> tuple[bytes, dict]:
     except FileNotFoundError:
         raise RepoFileError(f"{name} no longer exists") from None
     try:
-        data = yaml.safe_load(raw.decode("utf-8"))   # not utf-8-sig: a save writes these bytes back
+        data = read_yaml(raw.decode("utf-8"))   # not utf-8-sig: a save writes these bytes back
     except UnicodeDecodeError:
         raise RepoFileError(f"{name} is not UTF-8 text") from None
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark is not None else ""
         raise RepoFileError(f"{name} is not valid YAML{where}: edit it by hand") from None
+    except RecursionError:
+        raise RepoFileError(f"{name} is nested too deeply: edit it by hand") from None
     if data is None:
         return raw, {}
     if not isinstance(data, dict):
@@ -292,9 +390,11 @@ def _load(path: Path, name: str) -> tuple[bytes, dict]:
 @dataclasses.dataclass
 class Plan:
     """What a change set would do (spec 5.4 steps 2-6). `problems` are {path, message}, the path a catalogue path or
-    None; `diff` and `privileged` ({path, old, new}) are redacted; `writes` holds the files to write, the companions
+    None; `diff` and `privileged` (`_privileged`) are redacted, and the diff ends with a line for each privileged path
+    whose change is inside what is hidden; `writes` holds the files to write, the companions
     first, then the YAML, only those whose text changes and only when there are no problems; `companions_live` the
-    written companions whose name the running config already uses (they apply from the next job); `summary` what a
+    written companions whose name the running config already uses (they apply from the next job); `new_files` the
+    files of `writes` that were not there when the plan was made; `summary` what a
     save logs of it: the catalogue paths set to a new value, the paths unset that the file held and the companions
     written (`set a, b; unset c; files review`), each printable, "" for none."""
     problems: list[dict] = dataclasses.field(default_factory=list)
@@ -303,6 +403,7 @@ class Plan:
     writes: dict[Path, str] = dataclasses.field(default_factory=dict)
     yaml_changed: bool = False
     companions_live: list[str] = dataclasses.field(default_factory=list)
+    new_files: list[Path] = dataclasses.field(default_factory=list)
     version_ok: bool = True
     summary: str = ""
 
@@ -335,8 +436,8 @@ def parse_body(body: dict) -> tuple[str, list[Change], dict[str, str], bool] | s
 
 
 def _holds_hidden(value: Any) -> bool:
-    """Whether a value holds what the page was sent in place of a secret (`«hidden»`, a URL's `***`): saved, it
-    would overwrite the real value."""
+    """Whether a value, an item of a list or a `yaml` field's text holds what the page was sent in place of a secret
+    (`«hidden»`, a URL's `***`): saved, it would overwrite the real value."""
     if isinstance(value, str):
         return HIDDEN in value or _HIDDEN_URL.search(value) is not None
     return isinstance(value, list) and any(_holds_hidden(item) for item in value)
@@ -364,24 +465,26 @@ def _edit(change: Change) -> Change:
     """The change as the YAML editor takes it: a `yaml` field's text parsed."""
     spec = field_by_path(change.path)
     if change.op == "set" and spec is not None and spec.type == "yaml":
-        return Change(change.path, "set", yaml.safe_load(change.value))
+        return Change(change.path, "set", read_yaml(change.value))
     return change
 
 
 def _companion_targets(directory: Path, names: dict[str, str], shown: dict[str, str], files: dict[str, str],
-                       set_paths: set[str]) -> tuple[dict[str, Path], list[dict]]:
+                       set_paths: set[str], mask: Mask) -> tuple[dict[str, Path], list[dict]]:
     """The file each text in `files` is written to, by companion key, and the problems of the companions a change set
     names or writes (spec 5.4 step 5; checked even while the reviewer is off): a name `companion_refusal` refuses, a
-    file `_file_refusal` refuses (a write never goes through a link), a text sent for the companion the page showed
+    file `_file_refusal` refuses (a write never goes through a link; a file only named, which nothing is written to, may
+    hold a secret), a text sent for the companion the page showed
     as `shown[key]` that a new name in `names` would write over another existing file, a file two texts would write,
-    and a review or address text that still holds a FILL mark."""
+    a text that holds a secret (its target left out: no diff shows it), and a review or address text that still holds
+    a FILL mark."""
     targets: dict[str, Path] = {}
     problems = []
     for key, (ref, _) in COMPANIONS.items():
         if key not in files and ref not in set_paths:
             continue
         name, file = names[key], directory / names[key]
-        if why := companion_refusal(name) or _file_refusal(file):
+        if why := companion_refusal(name) or _file_refusal(file, mask if key in files else None):
             problems.append({"path": ref, "message": f"{name}: {why}"})
         elif key in files and name != shown[key] and file.exists():
             problems.append({"path": ref, "message": f"{name} already exists: the text shown for {shown[key]} would "
@@ -389,6 +492,11 @@ def _companion_targets(directory: Path, names: dict[str, str], shown: dict[str, 
                                                      "names"})
         elif key in files and file in targets.values():
             problems.append({"path": ref, "message": f"{name} is named for another companion file too"})
+        elif key in files and HIDDEN in files[key]:
+            problems.append({"path": ref, "message": f"{name}: {_HIDDEN_VALUE}"})
+        elif key in files and mask.in_document(files[key]):
+            problems.append({"path": ref, "message": f"{name}: the text holds a password or a token: write it as "
+                                                     "${NAME}, or edit the file by hand"})
         elif key in files:
             targets[key] = file
             if key != "environment" and FILL_MARK in files[key]:
@@ -398,7 +506,8 @@ def _companion_targets(directory: Path, names: dict[str, str], shown: dict[str, 
 
 
 def _readable_text(directory: Path, name: str) -> str | None:
-    """The text of the companion `name` beside the YAML, None when there is none or the page may not read it."""
+    """The text of the companion `name` beside the YAML, None when there is none or it is not one to read. For a check
+    only, so a file that holds a secret is read too."""
     file = directory / name
     if companion_refusal(name) or _file_refusal(file) or not file.is_file():
         return None
@@ -457,19 +566,39 @@ def _printable(text: str) -> str:
     return "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in text)
 
 
-def _privileged(old: dict[str, Any], new: dict[str, Any]) -> list[dict]:
+def _hidden_parts(value: Any, mask: Mask) -> list[str] | None:
+    """What the mask hides of `value`, part by part: its YAML text between the pieces the redacted text shows, in their
+    order. None when the redacted text does not line up with it. For a comparison only, never sent."""
+    text = _dumped(value)
+    first, *shown = (piece.strip(" ") for piece in _MASKED.split(redact_yaml_text(text, mask)))
+    parts, at = [], text.find(first) + len(first)
+    for i, piece in enumerate(shown):
+        end = text.rfind(piece, at) if i == len(shown) - 1 else text.find(piece, at)
+        if end < 0:
+            return None
+        parts.append(text[at:end])
+        at = end + len(piece)
+    return parts
+
+
+def _privileged(old: dict[str, Any], new: dict[str, Any], mask: Mask) -> list[dict]:
     """Each privileged catalogue path (spec 5.8) whose value differs between the old and new values the file sets,
-    as {path, old, new}: each as the page gets values, None when the file does not set it."""
+    as {path, old, new}: each as the page gets values, None when the file does not set it. With `hidden_change: true`
+    when both values hold hidden parts and these differ, which the two values sent do not show."""
     out = []
     for spec in repo_fields():
         before, after = old.get(spec.path, _ABSENT), new.get(spec.path, _ABSENT)
         if spec.privileged and before != after:
-            out.append({"path": spec.path, "old": None if before is _ABSENT else _sent(spec, before),
-                        "new": None if after is _ABSENT else _sent(spec, after)})
+            out.append({"path": spec.path, "old": None if before is _ABSENT else _sent(spec, before, mask),
+                        "new": None if after is _ABSENT else _sent(spec, after, mask)})
+            if before is not _ABSENT and after is not _ABSENT:
+                was, now = _hidden_parts(before, mask), _hidden_parts(after, mask)
+                if was != [] and now != [] and (was is None or was != now):
+                    out[-1]["hidden_change"] = True
     return out
 
 
-def _diff(name: str, old: str | None, new: str) -> str:
+def _diff(name: str, old: str | None, new: str, mask: Mask = Mask()) -> str:
     """A unified diff of a file's old text (None: no file yet) to its new one. Both texts are redacted first: a diff
     line's marker would hide its key from `redact_yaml_text`. The lines compare with their line ends, and the diff's
     lines end in LF (a page draws a CR as a line break). A change the diff cannot show (inside a hidden value, or only
@@ -477,8 +606,9 @@ def _diff(name: str, old: str | None, new: str) -> str:
 
     def lines(text: str) -> list[str]:
         return [line if line.endswith("\n") else line + "\n"
-                for line in redact_yaml_text(text).splitlines(keepends=True)]
+                for line in redact_yaml_text(text, mask).splitlines(keepends=True)]
 
+    name = mask.text(name)
     diff = "".join(line.replace("\r\n", "\n") for line in difflib.unified_diff(
         lines(old or ""), lines(new), "/dev/null" if old is None else f"a/{name}", f"b/{name}"))
     return diff if diff or old == new else f"{name}: changed (content hidden)\n"
@@ -497,8 +627,9 @@ async def _in_thread(fn: Callable[..., Any], *args: Any) -> Any:
 
 def write_atomic(path: Path, text: str, mode: int) -> None:
     """Write `text` to `path`, a new file or one it replaces, through a temp file beside it and `os.replace` (spec 5.4
-    step 7, as `telegram_language._write_atomic`), with `mode`. UTF-8, with a byte order mark when the file it
-    replaces starts with one and `text` does not."""
+    step 7, as `telegram_language._write_atomic`), with `mode`. The bytes are on the disk before the replace and the
+    file's name after it, so that a power cut leaves the old file or the new one. UTF-8, with a byte order
+    mark when the file it replaces starts with one and `text` does not."""
     data = text.encode("utf-8")
     if not text.startswith("\ufeff") and path.is_file():
         with path.open("rb") as f:
@@ -508,11 +639,19 @@ def write_atomic(path: Path, text: str, mode: int) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(temp, mode)
         os.replace(temp, path)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
+    with contextlib.suppress(OSError):   # the file is written; a file system may refuse a directory's fsync
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 class RepoSettings:
@@ -560,21 +699,24 @@ class RepoSettings:
         path = Path(repo_cfg.source_file)
         name = self._relative(path)
         raw, data = _load(path, name)
-        values, unknown = _split(data)
+        mask = _mask(repo_cfg, raw.decode("utf-8"))
+        values, unknown = _split(data, mask)
         modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-        effective = _effective(repo_cfg, values)
         project = self.projects().get(org)
+        derived = _derived_refs(repo_cfg, project.config if project else None)
+        effective = _effective(repo_cfg, values, derived, mask)
         return {
             "file": name,
             "version": _page_version(path, raw, values),
             "fields": [_field_json(spec) for spec in repo_fields()],
-            "values": {p: _sent(field_by_path(p), value) for p, value in values.items()},
+            "values": {p: _sent(field_by_path(p), value, mask) for p, value in values.items()},
             "effective": effective,
             "organization": _organization(project.config, repo_cfg, effective) if project else [],
             "env_refs": dict(repo_cfg.env_refs),
+            "derived_refs": {p: ref for p, ref in derived.items() if p not in values},
             "unknown": unknown,
-            "companions": _companions(path, values),
-            "templates": self._templates(repo_cfg),
+            "companions": _companions(repo_cfg, path, values, mask),
+            "templates": self._templates(repo_cfg, values, mask),
             "changed_since_start": modified > datetime.fromisoformat(self.started_at),
         }
 
@@ -593,54 +735,70 @@ class RepoSettings:
         old_values = _split(old_data)[0]
         if _page_version(path, raw, old_values) != version:
             return Plan(version_ok=False)
-        if problems := [p for change in changes if (p := _change_problem(change, old_data))]:
-            return Plan(problems=problems)
         old_text = raw.decode("utf-8")   # not utf-8-sig: a byte order mark stays
-        new_text = apply_changes(old_text, [_edit(change) for change in changes])
-        new_data = yaml.safe_load(new_text) or {}
+        mask = _mask(repo_cfg, old_text)
+
+        def refused(problems: list[dict], **shown: Any) -> Plan:
+            return Plan(problems=[{"path": problem["path"] and mask.text(problem["path"]),
+                                   "message": mask.text(problem["message"])} for problem in problems], **shown)
+
+        if problems := [p for change in changes if (p := _change_problem(change, old_data))]:
+            return refused(problems)
+        try:
+            new_text = apply_changes(old_text, [_edit(change) for change in changes])
+        except YamlEditError as e:
+            raise YamlEditError(mask.text(str(e))) from None
+        mask = _mask(repo_cfg, old_text, new_text)
+        new_data = read_yaml(new_text) or {}
         new_values = _split(new_data)[0]
-        names = _companion_names(path, new_values)
-        targets, problems = _companion_targets(path.parent, names, _companion_names(path, old_values), files,
-                                               {change.path for change in changes if change.op == "set"})
+        names, shown_names = _companion_names(path, new_values), _companion_names(path, old_values)
+        targets, problems = _companion_targets(path.parent, names, shown_names, files,
+                                               {change.path for change in changes if change.op == "set"}, mask)
         review_text = files["review"] if "review" in targets else _readable_text(path.parent, names["review"])
         problems += _section_problems(new_data, names["review"], review_text)
 
         old_texts = {key: _companion_text(file) if file.is_file() else None for key, file in targets.items()}
         new_texts = {key: _in_style(files[key], old_texts[key]) for key in targets}   # as written
         writes = {file: new_texts[key] for key, file in targets.items() if new_texts[key] != old_texts[key]}
-        diff = "".join(_diff(self._relative(file), old_texts[key], new_texts[key])
+        diff = "".join(_diff(self._relative(file), old_texts[key], new_texts[key], mask)
                        for key, file in targets.items() if file in writes)
-        running = {key: functools.reduce(getattr, ref.split("."), repo_cfg) for key, (ref, _) in COMPANIONS.items()}
-        live = [key for key, file in targets.items() if file in writes   # the running config's name, beside the YAML
-                and isinstance(running[key], str) and running[key] and path.parent / running[key] == file]
+        live = [key for key, file in targets.items() if file in writes and _live_companion(repo_cfg, key, file)]
         if new_text != old_text:
             writes[path] = new_text
-            diff += _diff(self._relative(path), old_text, new_text)
-        privileged = _privileged(old_values, new_values)
+            diff += _diff(self._relative(path), old_text, new_text, mask)
+        privileged = _privileged(old_values, new_values, mask)
+        diff += "".join(f"{change['path']}: {_HIDDEN_CHANGE}\n" for change in privileged if "hidden_change" in change)
         if problems:
-            return Plan(problems=problems, diff=diff, privileged=privileged)
+            return refused(problems, diff=diff, privileged=privileged)
+        # A file made by hand since `_companion_targets` looked is not one the plan read: a target of a new name was not
+        # there then.
+        new_files = [file for key, file in targets.items() if file in writes
+                     and (old_texts[key] is None or names[key] != shown_names[key])]
         if (problem := await self._staged_problem(writes, path)) is not None:
-            return Plan(problems=[problem], diff=diff, privileged=privileged)
+            return refused([problem], diff=diff, privileged=privileged)
         summary = "; ".join(f"{word} {', '.join(map(_printable, names))}" for word, names in (
             ("set", [change.path for change in changes if change.op == "set"
                      and old_values.get(change.path, _ABSENT) != new_values.get(change.path, _ABSENT)]),
             ("unset", [change.path for change in changes if change.op == "unset"]),   # each held: _change_problem
             ("files", [key for key, file in targets.items() if file in writes])) if names)
         return Plan(diff=diff, privileged=privileged, writes=writes, yaml_changed=path in writes,
-                    companions_live=live, summary=summary)
+                    companions_live=live, new_files=new_files, summary=mask.text(summary))
 
     async def _checked_plan(self, org: str, repo: str, body: dict) -> Plan | tuple[int, dict]:
         """`body`'s plan, or the answer that refuses it: 400 {error} for a malformed body, 404 for a repo the daemon has
-        not loaded, 409 {error, stale: true} for a stale version, 409 {error} for a YAML that no longer reads or a
-        change the editor cannot make, 422 {ok, problems, diff}. The caller holds `self.lock`."""
+        not loaded, 409 {error, stale: true} for a stale version, 409 {error} for a YAML that no longer reads, a
+        change the editor cannot make or a value nested too deeply to walk, 422 {ok, problems, diff}. The caller
+        holds `self.lock`."""
         parsed = parse_body(body)
         if isinstance(parsed, str):
-            return 400, {"error": parsed}
+            return 400, {"error": Mask().text(parsed)}
         version, changes, files, _ = parsed
         try:
             plan = await self.plan(org, repo, version, changes, files)
         except (RepoFileError, YamlEditError) as e:
             return 409, {"error": str(e)}
+        except RecursionError:
+            return 409, {"error": _TOO_DEEP}
         if plan is None:
             return 404, {"error": "unknown repo"}
         if not plan.version_ok:
@@ -667,7 +825,8 @@ class RepoSettings:
           when none existed).
         - As `_checked_plan` refuses it; 409 {error, privileged} for a privileged change without
           `confirm_privileged`.
-        - 409 {error, stale: true} when the YAML or a companion it shows changed during the check (a hand edit).
+        - 409 {error, stale: true} when the YAML or a companion it shows changed during the check (a hand edit), or a
+          file the save would create appeared.
         - 500 {error, backup} for a failed backup (nothing written); 500 {error, backup, partial: true} for a failed
           write (the files before it are written: the companions go first, so the old YAML, which still loads, stays
           when its own write fails), logged as a warning with the paths of the change set and of the files written.
@@ -681,7 +840,7 @@ class RepoSettings:
             if plan.privileged and body.get("confirm_privileged") is not True:   # parse_body checked it is a bool
                 return 409, {"error": "confirm the privileged changes", "privileged": plan.privileged}
             path = Path(self._repo(org, repo).source_file)
-            if self._disk_version(path) != body["version"]:
+            if self._disk_version(path) != body["version"] or any(map(os.path.lexists, plan.new_files)):
                 return 409, {"error": STALE, "stale": True}
             try:
                 backup = self._back_up(plan.writes)
@@ -692,7 +851,7 @@ class RepoSettings:
                 mode = path.stat().st_mode & 0o7777   # a new file's
                 for file, text in plan.writes.items():
                     write_atomic(file, text, file.stat().st_mode & 0o7777 if file.exists() else mode)
-                    written.append(_printable(self._relative(file)))
+                    written.append(Mask().text(_printable(self._relative(file))))
             except OSError as e:
                 where = f"; the files as they were are in {backup}" if backup else ""
                 logger.warning("repo settings save stopped part way: %s/%s by %s: %s; written %s%s", _printable(org),
@@ -701,6 +860,7 @@ class RepoSettings:
                 return 500, {"error": f"the save stopped part way ({e.strerror or e}){where}", "backup": backup,
                              "partial": True}
             new_version = self._disk_version(path)
+            self._prune_backups(backup)
         logger.log(logging.WARNING if plan.privileged else logging.INFO, "repo settings saved: %s/%s by %s: %s",
                    _printable(org), _printable(repo), _printable(client), plan.summary or "no value changed")
         return 200, {"version": new_version, "restart_needed": plan.yaml_changed, "live_now": plan.companions_live,
@@ -709,7 +869,8 @@ class RepoSettings:
     def _back_up(self, files: dict[Path, str]) -> str:
         """Copy each of `files` that exists to `.backups/repo-settings/<UTC %Y%m%dT%H%M%SZ>/` in the config dir, at
         its path relative to the config dir; `-2`, `-3`, … follow the stamp when an earlier save in the same second
-        has that folder. The folder relative to the config dir, "" when none of the files exists."""
+        has that folder. Each directory made is the owner's alone (0700), and so is `repo-settings` itself; a
+        copy keeps its file's mode. The folder relative to the config dir, "" when none of the files exists."""
         existing = [file for file in files if file.exists()]
         if not existing:
             return ""
@@ -720,9 +881,35 @@ class RepoSettings:
             folder = self.config_dir / _BACKUPS / f"{stamp}-{n}"
         for file in existing:
             copy = folder / self._relative(file)
-            copy.parent.mkdir(parents=True, exist_ok=True)
+            for directory in reversed([d for d in copy.parents if d.is_relative_to(self.config_dir / _BACKUPS.parent)]):
+                if not directory.exists():
+                    directory.mkdir(mode=0o700)
             shutil.copy2(file, copy)
+        ours = self.config_dir / _BACKUPS
+        if not ours.is_symlink():   # one an earlier version made is open to others
+            ours.chmod(0o700)
         return folder.relative_to(self.config_dir).as_posix()
+
+    def _prune_backups(self, made: str) -> None:
+        """Remove all but the newest `_BACKUPS_KEPT` backup folders: only directories named as `_back_up` names one,
+        never `made` (the save's own), a link or anything through one. A failure is logged; the save stands."""
+        ours, failed = self.config_dir / _BACKUPS, []
+        if ours.is_symlink() or ours.parent.is_symlink() or not ours.is_dir():
+            return
+        try:
+            stamped = [(stamp[1], int(stamp[2] or 1), Path(entry.path)) for entry in os.scandir(ours)
+                       if (stamp := _BACKUP_STAMP.fullmatch(entry.name)) and entry.is_dir(follow_symlinks=False)]
+        except OSError as e:
+            stamped, failed = [], [e]
+        for _, _, folder in sorted(stamped, reverse=True)[_BACKUPS_KEPT:]:
+            if folder != self.config_dir / made:
+                try:
+                    shutil.rmtree(folder)
+                except OSError as e:
+                    failed.append(e)
+        if failed:
+            logger.warning("repo settings: %d old backups under %s could not be removed (%s)", len(failed),
+                           _BACKUPS.as_posix(), failed[0].strerror or type(failed[0]).__name__)
 
     async def _staged_problem(self, writes: dict[Path, str], yaml_path: Path) -> dict | None:
         """`check-config` of a fresh copy of the config dir with `writes` in it (spec 5.4 step 6): its failure as a
@@ -762,10 +949,10 @@ class RepoSettings:
         for file, text in writes.items():
             (staging / self._relative(file)).write_bytes(text.encode("utf-8"))
 
-    def _templates(self, repo_cfg: RepoConfig) -> dict[str, str]:
+    def _templates(self, repo_cfg: RepoConfig, values: dict[str, Any], mask: Mask) -> dict[str, str]:
         """The companions' starting texts: the review and address templates with the repo's fill-ins, and the skill's
         environment template as it is."""
-        fills = _fill_ins(repo_cfg.vcs, repo_cfg.git)
+        fills = _fill_ins(repo_cfg.vcs, repo_cfg.git, repo_cfg.env_refs, values.get("git.clone_url"), mask)
 
         def filled(name: str) -> str:
             text = (self.repo_root / _TEMPLATES / name).read_text(encoding="utf-8")

@@ -1,6 +1,7 @@
 """The redaction of a repo's YAML text for its Settings tab (docs/superpowers/specs/2026-12-18-repo-settings-design.md
-5.7): `redact_yaml_text` hides the value of every key that reads as a secret, and a URL's credentials, keeping the
-text's line count, so that no YAML text the page is sent shows a secret."""
+5.7): `redact_yaml_text` hides the value of every key that reads as a secret, and what the mask of all the page is sent
+(`config.secret_text.Mask`) hides, keeping the text's line count, so that no YAML text the page is sent shows a
+secret. `secret_literals` gives that mask the literals of a file."""
 from __future__ import annotations
 
 import bisect
@@ -12,8 +13,8 @@ import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from config.repo_fields import ENV_REF, SECRET_NAMES
-
-HIDDEN = "«hidden»"
+from config.secret_text import (CREDENTIALS, HIDDEN, Mask, hidden_lines, option_secret, redact_urls, secret_entry,
+                                secret_key, url_credentials)
 
 # A node's anchor (`&x`) and tag (`!!map`, `!t`, `!<…>`), each followed by a blank or the end of the line.
 _PROPERTIES = r"(?:(?:&[^\s\[\]{},]+|!(?:<[^>]*>|[^\s\[\]{},]*))(?:[ \t]+|$))*"
@@ -32,34 +33,22 @@ _FLOW_KEY = re.compile(
 _COMMENT = re.compile(r"[ \t]*(?:-[ \t]+)*#(?:[ \t]*#)*")
 # `_FLOW_KEY` at every position, so that no key it reads hides another inside it (a quoted key over lines).
 _ANY_FLOW_KEY = re.compile(rf"(?=(?:{_FLOW_KEY.pattern}))")
+_FLOW_NUMBER = re.compile(r"\s*([0-9][0-9_]*)\s*[,}\]]")   # a flow key's value that is a plain number
 _INDENT = re.compile(r"[ \t]*")
-# A key that reads as a credential, its separators (`.`, `-`, `:`, spaces) and its camelCase words read as `_`
-# (`accessToken`, `APIToken`): one of SECRET_NAMES or of the further credential names below, alone or at the end of a
-# longer name (`access_token`, `x.token`, `github_pat`). Not a bare `key`, which names no credential (`project_key`).
-_CREDENTIALS = ("passwd", "pat", "credential", "credentials", "private_key", "secret_key", "ssh_key", "api_key",
-                "access_key")
-_SECRET_KEY = re.compile(rf"(?:\w*_)?(?:{'|'.join(sorted({*SECRET_NAMES, *_CREDENTIALS}))})", re.IGNORECASE)
 # The words of the secrets' names (`api_key`: `api`, `key`, `apikey`), which a key read across a line break can join.
-_NAME_WORDS = frozenset(word for name in {*SECRET_NAMES, *_CREDENTIALS}
+_NAME_WORDS = frozenset(word for name in {*SECRET_NAMES, *CREDENTIALS}
                         for word in (*name.split("_"), name.replace("_", "")))
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_SEPARATORS = re.compile(r"[^0-9A-Za-z]+")
 _REF_VALUE = re.compile(rf"([\"']?){ENV_REF.pattern}\1(?:[ \t]+#.*)?")
 # An explicit key's line (`? token`, YAML's long form), whose value is on the `:` line after it (`_EXPLICIT_VALUE`).
 _EXPLICIT_KEY = re.compile(r"[ \t]*(?:-[ \t]+)*\?[ \t]+(?P<k>\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'"
                            r"|(?P<plain>[^\s#](?:.*?\S)?))(?:[ \t]+#.*)?[ \t]*")
 _EXPLICIT_VALUE = re.compile(r"(?P<head>[ \t]*(?P<node>):)(?P<rest>(?:[ \t].*)?)")
 _EMPTY_VALUE = re.compile(r"(?:\"\"|''|)(?:[ \t]*#.*)?")
+_AFTER_VALUE = re.compile(r"[ \t]+#.*")   # a plain value's comment
 _ITEM = re.compile(r"-(?:[ \t]|$)")   # a block list item's dash
-# A URL's user info: up to the last `@` of its authority (before its `/`, `?` or `#`), as git and curl read a password
-# holding a raw `@`. The match starts where a run of a scheme's characters starts (`lead` holds what comes before its
-# letter), so a long run that no `://` follows is read once, not again from each of its letters.
-_URL_USERINFO = re.compile(
-    r"(?<![A-Za-z0-9+.-])(?P<lead>[0-9+.-]*)(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<user>[^\s/?#:]*)"
-    r"(?::(?P<password>[^\s/?#]*))?@")
 
 
-def redact_yaml_text(text: str) -> str:
+def redact_yaml_text(text: str, mask: Mask = Mask()) -> str:
     """`text` (YAML) as the page may show it, failing closed. A key that reads as a secret (`token`, `password`,
     `api_key`, `access_token`, `x.token`, …) and holds anything but a `${NAME}` reference or nothing shows as
     `<key>: «hidden»`, and each further line of its value (more indented than the key, a block list's items at the
@@ -71,7 +60,8 @@ def redact_yaml_text(text: str) -> str:
     collection (`{…}`, `[…]`) holding such a key is hidden whole, as a key's value or a list item. A comment line
     that reads as one of these lines (commented-out YAML) is redacted the same way, keeping its `#`. A URL's
     password, and the bare user of an http(s) URL (where GitHub reads a token), show as `***` unless they are a
-    `${NAME}` reference.
+    `${NAME}` reference. A value that is one of `mask`'s literals is hidden whole (`_hide_values`), and what else
+    `mask` hides (a literal or a token inside a longer text, a comment's too) last.
 
     A backstop then checks the scanners' text against where `text` writes each value under a secret key (`_leaks`):
     when a line such a value touches shows more than `«hidden»` after the text before it, through a form the scanners
@@ -79,10 +69,60 @@ def redact_yaml_text(text: str) -> str:
 
     Line by line: redact each of two texts before a diff of them, not the diff (a diff line's marker hides its
     key)."""
+    text = _hide_values(text, mask)
     scanned = _scan(text)
     if _leaks(text, scanned):
         return "".join(_hidden_line(line, _INDENT) for line in text.splitlines(keepends=True))
-    return scanned
+    return mask.text(scanned)
+
+
+def _hide_values(text: str, mask: Mask) -> str:
+    """`text` with `«hidden»` for each value that no secret key holds (the scanners hide the others) and that is one
+    of `mask`'s literals, or that `mask` hides a part of which `text` does not show as it is: written with an escape,
+    a doubled quote or over lines. A mapping's key is no literal's use. `text` as it is when it does not compose as
+    YAML."""
+    try:
+        documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    except Exception:   # `_leaks` tells no YAML from what must fail closed
+        return text
+    spans = []
+    for node, secret, key in _scalars(documents):
+        start, end = node.start_mark.index, node.end_mark.index
+        if secret or not node.value:
+            continue
+        written = text[start:end]
+        unread = node.style != "|" and node.value not in written   # by a line-by-line mask
+        if not key and mask.is_literal(node.value) or (
+                unread and not url_credentials(node.value)   # `_leaks` judges a URL's credentials
+                and mask.text(node.value) != node.value):
+            spans.append((start + re.match(_PROPERTIES, written).end(), end))
+    out, last = [], 0
+    for start, end in sorted(set(spans)):   # a node that is a key and, through an alias, a value has one span twice
+        out += [text[last:start], hidden_lines(text[start:end])]
+        last = end
+    return "".join([*out, text[last:]])
+
+
+def secret_literals(text: str) -> set[str]:
+    """Each value the YAML `text` holds under a key that reads as a secret, or in a list after a secret's option
+    (`[--token, abc]`), as it is written and as PyYAML builds it; not a `${NAME}` reference, a true, a false or a null.
+    Empty for a text that does not compose."""
+    try:
+        documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    except Exception:
+        return set()
+    found = set()
+    for node, secret, key in _scalars(documents, options=True):
+        if not secret or key or node.tag in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:null") or (
+                ENV_REF.fullmatch(node.value)):
+            continue
+        found.add(node.value)
+        if node.tag in ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"):
+            try:
+                found.add(str(yaml.safe_load(node.value)))   # `0x1F` reads as 31
+            except (ValueError, yaml.YAMLError):
+                pass
+    return found
 
 
 def _scan(text: str) -> str:
@@ -105,13 +145,13 @@ def _scan(text: str) -> str:
         hidden = _hidden_value(content, lines, i, comment=prefix.count("#"), explicit=explicit, clean=clean)
         if body.strip():
             key = _EXPLICIT_KEY.fullmatch(content)
-            explicit = key is not None and _secret_key(key["dq"] or key["sq"] or key["plain"] or "")
+            explicit = key is not None and secret_key(key["dq"] or key["sq"] or key["plain"] or "")
         if hidden is None:
             # a kept value or comment may quote a URL
-            out.append(_hidden_line(line, soft_lead) if i - 1 < soft_end else _redact_urls(line))
+            out.append(_hidden_line(line, soft_lead) if i - 1 < soft_end else redact_urls(line))
             continue
         head, end, soft = hidden
-        out.append(f"{_redact_urls(prefix + head)}{HIDDEN}{line[len(body):]}")   # the head may quote a URL
+        out.append(f"{redact_urls(prefix + head)}{HIDDEN}{line[len(body):]}")   # the head may quote a URL
         if soft:
             soft_end, soft_lead = max(soft_end, end), _hidden_lead(prefix.count("#"))
             continue
@@ -150,7 +190,7 @@ def _leaks(text: str, scanned: str) -> bool:
     scalar (`_scalars`): a line count other than `text`'s; a secret's text on a line of `scanned` that is not
     `«hidden»` after a head that ends at or before where the secret starts, on its first line, and after only the
     indent, on each further line (a blank line shows nothing); a scalar holding a URL's credentials
-    (`_url_credentials`) written double-quoted with a `\\` (an escape or a line break, which the line scanners cannot
+    (`url_credentials`) written double-quoted with a `\\` (an escape or a line break, which the line scanners cannot
     read); or such a credential still a URL's credential on a line of `scanned` the scalar is written on. An escape, a
     quote, a number or a tag so shows nothing either; time is linear in the text. False for a text that does not
     compose as YAML (a Markdown companion): it gives no nodes to check; True for any other error, so that the text
@@ -167,7 +207,7 @@ def _leaks(text: str, scanned: str) -> bool:
         starts.append(starts[-1] + len(line))
     if len(shown) != len(starts) - 1:
         return True
-    for node, secret in _scalars(documents):
+    for node, secret, _ in _scalars(documents):
         start, end = node.start_mark.index, node.end_mark.index
         while end > start and text[end - 1].isspace():   # a block scalar's span takes the line breaks after it
             end -= 1
@@ -180,55 +220,48 @@ def _leaks(text: str, scanned: str) -> bool:
                 head = line.removesuffix(HIDDEN)
                 if head == line or (len(head) > start - starts[i] if i == first else head.strip(" \t")):
                     return True
-        if credentials := _url_credentials(node.value):
+        if credentials := url_credentials(node.value):
             if node.style == '"' and "\\" in text[start:end]:   # an escape or a `\\` line break the line regex misreads
                 return True
-            if any(set(credentials) & set(_url_credentials(shown[i])) for i in range(first, last + 1)):
+            if any(set(credentials) & set(url_credentials(shown[i])) for i in range(first, last + 1)):
                 return True
     return False
 
 
-def _scalars(documents: list[Node]) -> Iterator[tuple[ScalarNode, bool]]:
-    """Each scalar node of composed YAML `documents`, with whether a key reading as a secret (`_secret_key`) holds it,
-    at any depth (a key under such a key too). An alias is its anchor's node, so a node it shares is walked once (once
-    under a secret key, once not)."""
-    seen: set[tuple[int, bool]] = set()
-    todo: list[tuple[Node, bool]] = [(document, False) for document in documents]
+def _scalars(documents: list[Node], *, options: bool = False) -> Iterator[tuple[ScalarNode, bool, bool]]:
+    """Each scalar node of composed YAML `documents`, with whether a key reading as a secret (`_secret_pair`) holds it,
+    at any depth (a key under such a key too), or, with `options`, whether it is a list's item after a secret's option
+    (`option_secret`), and whether it is a mapping's key. An alias is its anchor's node, so a
+    node it shares is walked once (once under a secret key, once not)."""
+    seen: set[tuple[int, bool, bool]] = set()
+    todo: list[tuple[Node, bool, bool]] = [(document, False, False) for document in documents]
     while todo:
-        node, under = todo.pop()
-        if (id(node), under) in seen:
+        node, under, is_key = todo.pop()
+        if (id(node), under, is_key) in seen:
             continue
-        seen.add((id(node), under))
+        seen.add((id(node), under, is_key))
         if isinstance(node, MappingNode):
             for key, value in node.value:
-                todo += [(key, under), (value, under or isinstance(key, ScalarNode) and _secret_key(key.value))]
+                todo += [(key, under, True), (value, under or _secret_pair(key, value), False)]
         elif isinstance(node, SequenceNode):
-            todo += [(item, under) for item in node.value]
+            todo += [(item, under or options and isinstance(before, ScalarNode) and isinstance(item, ScalarNode)
+                      and option_secret(before.value, item.value), False)
+                     for before, item in zip([None, *node.value], node.value)]
         else:
-            yield node, under
+            yield node, under, is_key
 
 
-def _url_credentials(value: str) -> list[str]:
-    """The credentials of each URL in `value` that `_redact_urls` hides: a password, or the bare user of an http(s)
-    URL; never a `${NAME}` reference."""
-    found = []
-    for m in _URL_USERINFO.finditer(value):
-        user, password = m["user"], m["password"]
-        if password is not None:
-            if password and not ENV_REF.fullmatch(password):
-                found.append(password)
-        elif user and not ENV_REF.fullmatch(user) and m["scheme"].lower().endswith(("http://", "https://")):
-            found.append(user)
-    return found
-
-
-def _secret_key(key: str) -> bool:
-    return _SECRET_KEY.fullmatch(_SEPARATORS.sub("_", _CAMEL.sub("_", key))) is not None
+def _secret_pair(key: Node, value: Node) -> bool:
+    """Whether a mapping's `key` reads as a secret's, for its `value` (`secret_entry`)."""
+    return isinstance(key, ScalarNode) and secret_entry(
+        key.value, value.value if isinstance(value, ScalarNode) and value.style is None else "")
 
 
 def _secret_flow(text: str) -> bool:
     """Whether a flow collection's text holds a key that reads as a secret."""
-    return any(_secret_key(m["dq"] or m["sq"] or m["plain"] or "") for m in _FLOW_KEY.finditer(text))
+    return any(secret_entry(m["dq"] or m["sq"] or m["plain"] or "",
+                            number[1] if (number := _FLOW_NUMBER.match(text, m.end())) else "")
+               for m in _FLOW_KEY.finditer(text))
 
 
 def _hidden_value(content: str, lines: list[str], start: int, *, comment: int, explicit: bool = False,
@@ -239,7 +272,7 @@ def _hidden_value(content: str, lines: list[str], start: int, *, comment: int, e
     to keep the line. With `explicit`, the line before is a secret's explicit key, so a
     `: value` line holds its value. `clean` is `_secret_flow_end`'s memo for the text."""
     m = _KEY_LINE.fullmatch(content)
-    secret = m is not None and _secret_key(m["dq"] or m["sq"] or m["plain"] or "")
+    secret = m is not None and secret_key(m["dq"] or m["sq"] or m["plain"] or "")
     if m is None and explicit:
         m = _EXPLICIT_VALUE.fullmatch(content)
         secret = m is not None
@@ -247,10 +280,13 @@ def _hidden_value(content: str, lines: list[str], start: int, *, comment: int, e
         rest = m["rest"].strip()
         value = rest[re.match(_PROPERTIES, rest).end():]   # after an anchor or a tag
         # Nothing (or a comment) after the colon: the value may be a block list written at the key's column.
-        end = _value_end(lines, start, m.start("node"), indentless=not value or value.startswith("#"),
-                         comment=comment)
+        empty = not value or value.startswith("#")
+        end = _value_end(lines, start, m.start("node"), indentless=empty, comment=comment,
+                         block=secret and value.startswith(("|", ">")), empty=secret and empty)
         if secret:
-            if _REF_VALUE.fullmatch(rest) or _EMPTY_VALUE.fullmatch(rest) and end == start:
+            count = not explicit and not secret_entry(m["dq"] or m["sq"] or m["plain"] or "",
+                                                      _AFTER_VALUE.sub("", rest))
+            if _REF_VALUE.fullmatch(rest) or (count or _EMPTY_VALUE.fullmatch(rest)) and end == start:
                 return None
             return f"{m['head']} ", max(end, _quote_end(value, lines, start, comment=comment),
                                         _flow_scan(value, lines, start, comment=comment)[0]), False
@@ -309,7 +345,7 @@ def _last_secret_line(lines: list[str], start: int, end: int) -> int:
     text = "".join(lines[start:end])
     last = None
     for m in _ANY_FLOW_KEY.finditer(text):
-        if _secret_key(m["dq"] or m["sq"] or m["plain"] or ""):
+        if secret_key(m["dq"] or m["sq"] or m["plain"] or ""):
             last = m.start()
     if last is None:
         return -1
@@ -335,11 +371,33 @@ def _joins_a_word(before: str, after: str) -> bool:
                                        for word in _NAME_WORDS for k in range(1, len(word)))
 
 
-def _value_end(lines: list[str], start: int, column: int, *, indentless: bool, comment: int = 0) -> int:
+def _value_end(lines: list[str], start: int, column: int, *, indentless: bool, comment: int = 0, block: bool = False,
+               empty: bool = False) -> int:
     """The index after the last line from `start` on that continues the value of a key at `column`: the lines more
     indented than the key, with the blank lines between them; with `indentless`, also the items of a block list
     written at the key's own column (`- x`), as PyYAML dumps one. With `comment`, the key is in a comment line: only
-    comment lines continue it, measured after as many `#`s as its lead has (`_comment_lead`)."""
+    comment lines continue it, measured after as many `#`s as its lead has (`_comment_lead`).
+
+    A comment line with more `#`s than the key's (`# token:`, then `##   abc`) continues a secret's value that is a
+    block scalar (`block`) or not on the key's line (`empty`): one more indented than the key, measured after all its
+    `#`s, or, from the line right after the key on, the lines at the first one's indent or more. In the second case a
+    line that reads as a key ends an `empty` value."""
+    own: int | None = None   # the indent of a value of more `#`s that starts right after the key
+
+    def more_hashes(line: str, first: bool) -> bool:
+        nonlocal own
+        mark = _COMMENT.match(line)
+        if mark is None or mark.group().count("#") <= comment:
+            return False
+        content = line[mark.end():].rstrip("\r\n")
+        indent = len(content) - len(content.lstrip(" \t"))
+        if not content.strip() or indent > column:
+            return True
+        if empty and _KEY_LINE.fullmatch(content):
+            return False
+        if first:
+            own = indent
+        return own is not None and indent >= own
 
     def continues(line: str) -> bool:
         if comment:
@@ -353,7 +411,8 @@ def _value_end(lines: list[str], start: int, column: int, *, indentless: bool, c
                 or indentless and indent == column and _ITEM.match(content) is not None)
 
     end = j = start
-    while j < len(lines) and continues(lines[j]):
+    while j < len(lines) and (continues(lines[j])
+                              or comment and (block or empty) and more_hashes(lines[j], j == start)):
         j += 1
         if lines[j - 1].strip():
             end = j
@@ -446,15 +505,3 @@ def _flow_scan(value: str, lines: list[str], start: int, *, comment: int) -> tup
     if None in ends:   # never closed: to the last line it may run to
         return start + sum(1 for _ in follow()) - 1, False
     return start + max(ends), True
-
-
-def _redact_urls(text: str) -> str:
-    def hide(m: re.Match) -> str:
-        user, password = m["user"], m["password"]
-        if password is not None:
-            return m[0] if ENV_REF.fullmatch(password) else f"{m['lead']}{m['scheme']}{user}:***@"
-        if user and not ENV_REF.fullmatch(user) and m["scheme"].lower().endswith(("http://", "https://")):
-            return f"{m['lead']}{m['scheme']}***@"
-        return m[0]
-
-    return _URL_USERINFO.sub(hide, text)
